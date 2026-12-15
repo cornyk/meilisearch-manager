@@ -1,0 +1,23 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" width="1024" height="1024">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#5b6cff"/>
+      <stop offset="1" stop-color="#7a3fd1"/>
+    </linearGradient>
+    <linearGradient id="shine" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#ffffff" stop-opacity="0.22"/>
+      <stop offset="0.5" stop-color="#ffffff" stop-opacity="0"/>
+    </linearGradient>
+  </defs>
+  <!-- macOS-style squircle with the standard 100px margin -->
+  <rect x="100" y="100" width="824" height="824" rx="184" fill="url(#bg)"/>
+  <rect x="100" y="100" width="824" height="824" rx="184" fill="url(#shine)"/>
+  <!-- index lines under a magnifying glass -->
+  <g fill="#ffffff">
+    <rect x="232" y="300" width="300" height="64" rx="32" opacity="0.75"/>
+    <rect x="232" y="404" width="220" height="64" rx="32" opacity="0.75"/>
+    <rect x="232" y="508" width="160" height="64" rx="32" opacity="0.75"/>
+  </g>
+  <circle cx="560" cy="520" r="170" fill="none" stroke="#ffffff" stroke-width="64"/>
+  <path d="M684 644 798 758" fill="none" stroke="#ffffff" stroke-width="80" stroke-linecap="round"/>
+</svg>

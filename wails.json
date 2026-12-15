@@ -1,0 +1,18 @@
+{
+  "$schema": "https://wails.io/schemas/config.v2.json",
+  "name": "meilisearch-manager",
+  "outputfilename": "msm",
+  "wailsjsdir": "./build/wailsjs",
+  "frontend:dir": "frontend",
+  "frontend:install": "",
+  "frontend:build": "",
+  "author": {
+    "name": "The Meilisearch Manager Authors"
+  },
+  "info": {
+    "productName": "Meilisearch Manager",
+    "productVersion": "0.1.0",
+    "comments": "Desktop manager for Meilisearch",
+    "copyright": "Copyright (c) 2026 The Meilisearch Manager Authors. MIT License."
+  }
+}

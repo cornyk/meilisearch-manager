@@ -1,0 +1,18 @@
+[Desktop Entry]
+Type=Application
+Name=Meilisearch Manager
+Name[zh_CN]=Meilisearch 管理器
+Name[zh_TW]=Meilisearch 管理器
+GenericName=Search Engine Manager
+GenericName[zh_CN]=搜索引擎管理工具
+GenericName[zh_TW]=搜尋引擎管理工具
+Comment=Browse and manage Meilisearch indexes, documents, settings and tasks
+Comment[zh_CN]=查看和管理 Meilisearch 的索引、文档、设置和任务
+Comment[zh_TW]=查看和管理 Meilisearch 的索引、文件、設定和任務
+Exec=meilisearch-manager
+Icon=meilisearch-manager
+Terminal=false
+Categories=Development;Network;
+Keywords=meilisearch;search;index;documents;
+StartupNotify=true
+StartupWMClass=meilisearch-manager

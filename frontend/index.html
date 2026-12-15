@@ -1,0 +1,1182 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light dark">
+  <title>Meilisearch Manager</title>
+  <script>
+    // Apply the cached theme before the first paint to avoid a white flash in dark mode.
+    try { const th = localStorage.getItem('msm-theme'); if (th === 'light' || th === 'dark') document.documentElement.dataset.theme = th; } catch (e) {}
+  </script>
+  <link rel="stylesheet" href="style.css">
+  <script src="i18n.js"></script>
+  <script src="icons.js"></script>
+  <script src="format.js"></script>
+  <script src="json.js"></script>
+  <script src="routes.js"></script>
+  <script src="views-index.js"></script>
+  <script src="views-server.js"></script>
+  <script src="app.js"></script>
+  <script defer src="vendor/alpine.min.js"></script>
+</head>
+<body>
+<div class="app" x-data="msm" x-cloak @keydown.window="onKey($event)" :class="{'side-collapsed': sideCollapsed, dragging: !!drag}">
+
+  <!-- ============ Sidebar ============ -->
+  <aside class="sidebar" x-show="!sideCollapsed" :style="widths.side ? `width:${widths.side}px` : ''" x-ref="side">
+    <div class="brand">
+      <span class="brand-mark" x-html="icon('logo', 18)"></span>
+      <span class="brand-name" x-text="t('app.title')"></span>
+      <span class="grow"></span>
+      <button class="side-add" @click="toggleSide()" :title="t('side.collapse') + ' (Ctrl/⌘ + B)'" x-html="icon('sidebar', 16)"></button>
+    </div>
+
+    <div class="side-section side-head">
+      <span x-text="t('nav.connections')"></span>
+      <button class="side-add" @click="openConnEditor()" :title="t('conn.add')" :disabled="!!configError" x-html="icon('plus', 15)"></button>
+    </div>
+    <div class="side-list">
+      <template x-for="c in connections" :key="c.name">
+        <div class="conn-row" :class="{active: conn === c.name}">
+          <button class="side-item conn-item" @click="selectConn(c.name)" :title="c.url + (c.via ? '\n' + t('conn.via', {via: c.via}) : '')">
+            <span class="side-ic" :class="{ok: status[c.name] === 'ok', bad: status[c.name] === 'error'}" x-html="icon('server', 16)"></span>
+            <span class="conn-text">
+              <span class="conn-name ellipsis" x-text="c.name"></span>
+              <span class="conn-sub ellipsis" x-text="c.url.replace(/^https?:\/\//, '')"></span>
+            </span>
+            <span class="tags">
+              <span class="type-tag" x-show="c.via" title="SSH">SSH</span>
+              <span class="type-tag ro" x-show="c.readOnly" :title="t('conn.readOnly')" x-html="icon('lock', 11)"></span>
+            </span>
+          </button>
+          <button class="conn-edit" @click.stop="openConnEditor(c.name)" :title="t('conn.edit')" x-html="icon('pencil', 14)"></button>
+        </div>
+      </template>
+      <div class="side-note" x-show="connections.length === 0 && !configError" x-text="t('nav.noConnections')"></div>
+    </div>
+
+    <div class="side-footer">
+      <div class="side-actions">
+        <button class="btn ghost sm" @click="openConfig()" :title="configPath"><span x-html="icon('settings', 14)"></span><span x-text="t('cfg.open')"></span></button>
+        <button class="btn ghost sm" @click="reloadConfig()"><span x-html="icon('refresh', 14)"></span><span x-text="t('cfg.reload')"></span></button>
+      </div>
+      <div class="pref-row">
+        <div class="segmented" role="radiogroup" :aria-label="t('set.theme')">
+          <template x-for="m in ['light', 'dark', 'auto']" :key="m">
+            <button role="radio" :aria-checked="settings.theme === m" :class="{on: settings.theme === m}" @click="setTheme(m)" :title="t('theme.' + m)">
+              <span x-html="icon({light: 'sun', dark: 'moon', auto: 'monitor'}[m], 14)"></span>
+            </button>
+          </template>
+        </div>
+        <label class="lang-select" :title="t('set.language')">
+          <span x-html="icon('globe', 14)"></span>
+          <select :value="settings.language" @change="setLanguage($event.target.value)">
+            <option value="" x-text="t('lang.auto')"></option>
+            <template x-for="l in langs" :key="l.code"><option :value="l.code" x-text="l.label" :selected="settings.language === l.code"></option></template>
+          </select>
+        </label>
+      </div>
+    </div>
+    <div class="resizer right" @mousedown.prevent="startDrag('side', $event)" @dblclick="resetWidth('side')" :title="t('side.resize')"></div>
+  </aside>
+  <button class="side-expand" x-show="sideCollapsed" @click="toggleSide()" :title="t('side.expand') + ' (Ctrl/⌘ + B)'" x-html="icon('sidebar', 16)"></button>
+
+  <!-- ============ Main ============ -->
+  <main class="main">
+    <template x-if="configError || connections.length === 0">
+      <div class="empty-state">
+        <div class="empty-icon" :class="{danger: configError}" x-html="icon(configError ? 'alert' : 'settings', 28)"></div>
+        <h2 x-text="configError ? t('empty.cfgError') : (configCreated ? t('empty.cfgCreated') : t('empty.noConn'))"></h2>
+        <p class="error-box" x-show="configError" x-text="configError"></p>
+        <p class="muted" x-show="!configError" x-text="t('empty.fillHint')"></p>
+        <code class="path-chip" x-text="configPath"></code>
+        <div class="row gap center">
+          <button class="btn primary" x-show="!configError" @click="openConnEditor()"><span x-html="icon('plus')"></span><span x-text="t('conn.add')"></span></button>
+          <button class="btn" :class="{primary: configError}" @click="openConfig()" x-text="t('cfg.open')"></button>
+          <button class="btn" @click="reloadConfig()" x-text="t('cfg.reload')"></button>
+        </div>
+      </div>
+    </template>
+
+    <template x-if="!configError && connections.length > 0 && !conn">
+      <div class="empty-state">
+        <div class="empty-icon" x-html="icon('server', 28)"></div>
+        <h2 x-text="t('empty.pickConn')"></h2>
+        <p class="muted" x-text="t('empty.pickConnHint')"></p>
+      </div>
+    </template>
+
+    <!-- Connecting / connection failed -->
+    <template x-if="conn && !server">
+      <div class="empty-state">
+        <template x-if="connecting">
+          <div class="row gap"><span class="spinner"></span><span x-text="t('srv.connecting', {name: conn})"></span></div>
+        </template>
+        <template x-if="!connecting && connectError">
+          <div class="col-center">
+            <div class="empty-icon" :class="{danger: !hostKeyPending}" x-html="icon(hostKeyPending ? 'key' : 'alert', 28)"></div>
+            <h2 x-text="hostKeyPending ? t('hk.title') : t('srv.connectFailed')"></h2>
+            <p :class="hostKeyPending ? 'muted' : 'error-box'" x-text="connectError"></p>
+            <code class="path-chip" x-text="connInfo?.url + (connInfo?.via ? '  ·  ' + t('conn.via', {via: connInfo.via}) : '')"></code>
+            <div class="row gap center">
+              <button class="btn primary" @click="connect()"><span x-html="icon(hostKeyPending ? 'key' : 'refresh')"></span><span x-text="hostKeyPending ? t('hk.review') : t('srv.retry')"></span></button>
+              <button class="btn" @click="openConnEditor(conn)"><span x-html="icon('pencil')"></span><span x-text="t('conn.edit')"></span></button>
+            </div>
+          </div>
+        </template>
+      </div>
+    </template>
+
+    <template x-if="conn && server">
+      <div class="workspace">
+        <header class="topbar">
+          <div class="srv-title">
+            <div class="row gap">
+              <span class="strong ellipsis" x-text="conn"></span>
+              <span class="badge ro" x-show="readOnly"><span x-html="icon('lock', 11)"></span><span x-text="t('conn.readOnly')"></span></span>
+            </div>
+            <div class="muted sm ellipsis" x-text="'Meilisearch ' + (server.version || '?') + ' · ' + connInfo?.url + (connInfo?.via ? ' · ' + t('conn.via', {via: connInfo.via}) : '')"></div>
+          </div>
+          <div class="srv-stats">
+            <template x-for="s in serverChips" :key="s.k">
+              <div class="chip" :title="s.title"><span class="chip-n" x-text="s.v"></span><span class="chip-k" x-text="s.k"></span></div>
+            </template>
+          </div>
+          <span class="grow"></span>
+          <button class="badge busy" x-show="tracked.length" @click="go('tasks')" :title="tracked.map(x => '#' + x.uid + ' ' + x.label + ' · ' + t('status.' + x.status)).join('\n')">
+            <span class="spinner sm"></span><span x-text="t('task.running', {n: tracked.length})"></span>
+          </button>
+          <span class="muted sm nowrap" x-show="lastRefresh" x-text="t('tb.updated', {t: lastRefresh})"></span>
+          <label class="auto-refresh" :title="t('tb.autoHint')">
+            <span x-html="icon('clock', 14)"></span>
+            <select x-model.number="autoRefresh" @change="saveAutoRefresh()">
+              <option value="0" x-text="t('tb.autoOff')"></option>
+              <template x-for="s in [5, 10, 30, 60]" :key="s"><option :value="s" x-text="t('tb.autoEvery', {n: s})" :selected="autoRefresh === s"></option></template>
+            </select>
+          </label>
+          <button class="btn icon-only" @click="refreshAll()" :title="t('tb.refresh') + ' (F5)'" :class="{spinning: refreshing}"><span x-html="icon('refresh')"></span></button>
+        </header>
+        <div class="note-warn sm key-note" x-show="server.keyError" x-text="t('srv.keyLimited', {err: server.keyError})"></div>
+        <div class="error-box sm key-note" x-show="server.healthError" x-text="t('srv.unhealthy', {err: server.healthError})"></div>
+
+        <div class="panes">
+          <!-- Navigation: overview, indexes, server pages -->
+          <section class="nav" :style="widths.nav ? `width:${widths.nav}px` : ''" x-ref="nav">
+            <div class="resizer right" @mousedown.prevent="startDrag('nav', $event)" @dblclick="resetWidth('nav')" :title="t('side.resize')"></div>
+            <div class="nav-group">
+              <button class="nav-row" :class="{active: view === 'overview'}" @click="go('overview')"><span x-html="icon('chart', 15)"></span><span x-text="t('nav.overview')"></span></button>
+            </div>
+            <div class="nav-head">
+              <span x-text="t('nav.indexes')"></span>
+              <span class="muted xs" x-text="fmtNum(indexes.length)"></span>
+              <span class="grow"></span>
+              <button class="side-add" @click="openCreateIndex()" :disabled="readOnly" :title="t('idx.create')" x-html="icon('plus', 15)"></button>
+            </div>
+            <label class="search list-filter" x-show="indexes.length > 6">
+              <span x-html="icon('search', 14)"></span>
+              <input type="search" :placeholder="t('idx.filter')" x-model="indexFilter">
+            </label>
+            <div class="item-list">
+              <template x-for="x in indexRows" :key="x.uid">
+                <button class="item-row" :class="{active: view === 'index' && index === x.uid}" @click="go('index', x.uid)" :title="x.uid + (x.primaryKey ? '\nprimaryKey: ' + x.primaryKey : '')">
+                  <span class="item-name"><span class="ellipsis" x-text="x.uid"></span><span class="spinner xs" x-show="x.indexing" :title="t('idx.indexing')"></span></span>
+                  <span class="item-counts"><span class="cnt" x-show="x.docs != null" x-text="fmtNum(x.docs)"></span></span>
+                </button>
+              </template>
+              <div class="side-note" x-show="indexes.length === 0 && !indexesError" x-text="t('idx.none')"></div>
+              <div class="side-note error" x-show="indexesError" x-text="indexesError"></div>
+              <div class="side-note" x-show="indexFilter && indexRows.length === 0" x-text="t('idx.noMatch')"></div>
+            </div>
+            <div class="nav-group bottom">
+              <button class="nav-row" :class="{active: view === 'tasks'}" @click="go('tasks')"><span x-html="icon('list', 15)"></span><span x-text="t('nav.tasks')"></span><span class="grow"></span><span class="cnt busy" x-show="runningTasks" x-text="fmtNum(runningTasks)"></span></button>
+              <button class="nav-row" :class="{active: view === 'keys'}" @click="go('keys')"><span x-html="icon('key', 15)"></span><span x-text="t('nav.keys')"></span></button>
+              <button class="nav-row" :class="{active: view === 'ops'}" @click="go('ops')"><span x-html="icon('wrench', 15)"></span><span x-text="t('nav.ops')"></span></button>
+              <button class="nav-row" :class="{active: view === 'console'}" @click="go('console')"><span x-html="icon('terminal', 15)"></span><span x-text="t('nav.console')"></span></button>
+            </div>
+          </section>
+
+          <section class="content">
+            <!-- ============ Overview ============ -->
+            <template x-if="view === 'overview'">
+              <div class="page">
+                <h2 class="page-title" x-text="t('nav.overview')"></h2>
+                <div class="error-box" x-show="statsError" x-text="statsError"></div>
+                <div class="cards">
+                  <div class="card"><div class="card-k" x-text="t('ov.version')"></div><div class="card-v" x-text="server.version || '—'"></div><div class="muted xs" x-show="server.commitDate && server.commitDate !== 'unknown'" x-text="fmtTime(server.commitDate)"></div></div>
+                  <div class="card"><div class="card-k" x-text="t('srv.indexes')"></div><div class="card-v" x-text="fmtNum(indexes.length)"></div></div>
+                  <div class="card"><div class="card-k" x-text="t('srv.documents')"></div><div class="card-v" x-text="stats ? fmtNum(totalDocs) : '—'"></div></div>
+                  <div class="card"><div class="card-k" x-text="t('srv.dbSize')"></div><div class="card-v" x-text="stats ? fmtSize(stats.databaseSize) : '—'"></div><div class="muted xs" x-show="stats?.usedDatabaseSize != null" x-text="t('srv.usedSize', {n: fmtSize(stats?.usedDatabaseSize)})"></div></div>
+                  <div class="card"><div class="card-k" x-text="t('ov.running')"></div><div class="card-v" x-text="fmtNum(runningTasks)"></div></div>
+                  <div class="card"><div class="card-k" x-text="t('srv.lastUpdate')"></div><div class="card-v sm" x-text="stats?.lastUpdate ? fmtTime(stats.lastUpdate) : '—'"></div></div>
+                </div>
+
+                <div class="section-head"><h3 x-text="t('nav.indexes')"></h3><span class="grow"></span>
+                  <button class="btn sm" @click="openCreateIndex()" :disabled="readOnly"><span x-html="icon('plus', 13)"></span><span x-text="t('idx.create')"></span></button></div>
+                <div class="table-box">
+                  <table class="grid-table">
+                    <thead><tr><th x-text="t('idx.uid')"></th><th>primaryKey</th><th class="col-num w100" x-text="t('srv.documents')"></th><th class="w160" x-text="t('idx.updated')"></th></tr></thead>
+                    <tbody>
+                      <template x-for="x in indexRows" :key="x.uid">
+                        <tr class="link" @click="go('index', x.uid)">
+                          <td class="mono ellipsis"><span x-text="x.uid"></span> <span class="spinner xs" x-show="x.indexing"></span></td>
+                          <td class="mono muted ellipsis" x-text="x.primaryKey || '—'"></td>
+                          <td class="col-num" x-text="x.docs != null ? fmtNum(x.docs) : '—'"></td>
+                          <td class="muted sm" x-text="fmtTime(x.updatedAt)"></td>
+                        </tr>
+                      </template>
+                    </tbody>
+                  </table>
+                  <div class="list-state" x-show="!indexes.length" x-text="t('idx.none')"></div>
+                </div>
+
+                <div class="section-head"><h3 x-text="t('ov.recent')"></h3><span class="grow"></span><button class="btn sm ghost" @click="go('tasks')" x-text="t('ov.allTasks')"></button></div>
+                <div class="error-box sm" x-show="overviewError" x-text="overviewError"></div>
+                <div class="table-box">
+                  <table class="grid-table tasks-table">
+                    <tbody>
+                      <template x-for="tk in recentTasks" :key="tk.uid">
+                        <tr class="link" @click="showTask(tk)">
+                          <td class="mono w70" x-text="'#' + tk.uid"></td>
+                          <td class="w100"><span class="status" :class="statusCls(tk.status)" x-text="t('status.' + tk.status)"></span></td>
+                          <td class="w180 ellipsis" x-text="t('type.' + tk.type) === 'type.' + tk.type ? tk.type : t('type.' + tk.type)"></td>
+                          <td class="mono ellipsis" x-text="taskIndex(tk)"></td>
+                          <td class="muted sm w160" x-text="fmtTime(tk.enqueuedAt, true)"></td>
+                        </tr>
+                      </template>
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+            </template>
+
+            <!-- ============ One index ============ -->
+            <template x-if="view === 'index'">
+              <div class="index-view">
+                <div class="page-head">
+                  <div class="page-head-title"><span class="strong ellipsis" x-text="index"></span>
+                    <span class="badge busy" x-show="indexInfo?.indexing"><span class="spinner xs"></span><span x-text="t('idx.indexing')"></span></span></div>
+                  <div class="page-head-meta muted sm" x-text="t('idx.meta', {pk: pk || '—', n: indexInfo?.docs != null ? fmtNum(indexInfo.docs) : '—'})"></div>
+                  <span class="grow"></span>
+                  <div class="menu-wrap" @click.outside="menu = ''">
+                    <button class="btn sm" @click="menu = menu === 'index' ? '' : 'index'"><span x-html="icon('more', 13)"></span><span x-text="t('idx.actions')"></span></button>
+                    <div class="menu" x-show="menu === 'index'" x-transition.opacity.duration.100ms>
+                      <button @click="menu = ''; openRenameIndex()" :disabled="readOnly"><span x-html="icon('pencil', 14)"></span><span x-text="t('idx.rename')"></span></button>
+                      <button @click="menu = ''; openSwap()" :disabled="readOnly || indexes.length < 2"><span x-html="icon('move', 14)"></span><span x-text="t('idx.swap')"></span></button>
+                      <button @click="menu = ''; askCompact()" :disabled="readOnly" x-show="since('1.23')"><span x-html="icon('archiveDown', 14)"></span><span x-text="t('idx.compact')"></span></button>
+                      <button @click="menu = ''; openExport()"><span x-html="icon('download', 14)"></span><span x-text="t('docs.export')"></span></button>
+                      <button @click="menu = ''; importDocs()" :disabled="readOnly"><span x-html="icon('upload', 14)"></span><span x-text="t('docs.import')"></span></button>
+                      <div class="menu-sep"></div>
+                      <button class="danger" @click="menu = ''; askClearDocs()" :disabled="readOnly"><span x-html="icon('trash', 14)"></span><span x-text="t('docs.clear')"></span></button>
+                      <button class="danger" @click="menu = ''; askDeleteIndex()" :disabled="readOnly"><span x-html="icon('trash', 14)"></span><span x-text="t('idx.delete')"></span></button>
+                    </div>
+                  </div>
+                </div>
+                <div class="tabs">
+                  <template x-for="tb in ['documents', 'search', 'settings', 'stats']" :key="tb">
+                    <button :class="{on: tab === tb}" @click="setTab(tb)"><span x-html="icon({documents: 'file', search: 'search', settings: 'sliders', stats: 'chart'}[tb], 14)"></span><span x-text="t('tab.' + tb)"></span></button>
+                  </template>
+                </div>
+
+                <!-- Documents -->
+                <template x-if="tab === 'documents'">
+                  <div class="tab-body">
+                    <form class="filter-bar" @submit.prevent="docsSearch()">
+                      <label class="search grow" :title="t('docs.filterHint')"><span x-html="icon('filter', 14)"></span><input class="mono" type="search" x-model="docs.filter" :placeholder="t('docs.filterPh')" spellcheck="false"></label>
+                      <label class="search w-sort" :title="t('docs.sortHint')"><span x-html="icon('sort', 14)"></span><input class="mono" type="search" x-model="docs.sort" :placeholder="t('docs.sortPh')" spellcheck="false"></label>
+                      <label class="search w-sort" :title="t('docs.fieldsHint')"><span x-html="icon('columns', 14)"></span><input class="mono" type="search" x-model="docs.fields" :placeholder="t('docs.fieldsPh')" spellcheck="false"></label>
+                      <button type="submit" class="btn sm" x-text="t('docs.apply')"></button>
+                    </form>
+                    <div class="state-bar">
+                      <button class="btn sm primary" @click="openDocEditor('add')" :disabled="readOnly"><span x-html="icon('plus', 13)"></span><span x-text="t('docs.add')"></span></button>
+                      <button class="btn sm" @click="importDocs()" :disabled="readOnly"><span x-html="icon('upload', 13)"></span><span class="lbl" x-text="t('docs.import')"></span></button>
+                      <button class="btn sm" @click="openExport()"><span x-html="icon('download', 13)"></span><span class="lbl" x-text="t('docs.export')"></span></button>
+                      <div class="menu-wrap" @click.outside="menu = ''">
+                        <button class="btn sm" @click="menu = menu === 'docs' ? '' : 'docs'"><span x-html="icon('more', 13)"></span></button>
+                        <div class="menu" x-show="menu === 'docs'" x-transition.opacity.duration.100ms>
+                          <button @click="menu = ''; openEditByFunction()" :disabled="readOnly || !features.editDocumentsByFunction" :title="features.editDocumentsByFunction ? '' : t('docs.needFeature', {f: 'editDocumentsByFunction'})"><span x-html="icon('code', 14)"></span><span x-text="t('docs.editFn')"></span></button>
+                          <button class="danger" @click="menu = ''; askDeleteByFilter()" :disabled="readOnly || !docs.filter.trim()"><span x-html="icon('trash', 14)"></span><span x-text="t('docs.deleteFilter')"></span></button>
+                          <button class="danger" @click="menu = ''; askClearDocs()" :disabled="readOnly"><span x-html="icon('trash', 14)"></span><span x-text="t('docs.clear')"></span></button>
+                        </div>
+                      </div>
+                      <span class="grow"></span>
+                      <template x-if="docs.selected.length">
+                        <div class="row gap4">
+                          <span class="sel-count" x-text="t('tb.selected', {n: docs.selected.length})"></span>
+                          <button class="btn sm danger" @click="askDeleteDocs(docs.selected.slice())" :disabled="readOnly"><span x-html="icon('trash', 13)"></span><span x-text="t('docs.delete')"></span></button>
+                        </div>
+                      </template>
+                    </div>
+                    <div class="table-wrap">
+                      <table class="grid-table docs-table" :style="`min-width:${80 + docColumns.length * 170}px`">
+                        <thead>
+                          <tr>
+                            <th class="col-check"><input type="checkbox" class="cb" :checked="allDocsChecked" @change="toggleAllDocs($event.target.checked)" :disabled="!pk"></th>
+                            <template x-for="c in docColumns" :key="c"><th class="mono" :class="{pkcol: c === pk}" x-text="c" :title="c"></th></template>
+                          </tr>
+                        </thead>
+                        <tbody>
+                          <template x-for="(d, i) in docs.items" :key="docId(d) || i">
+                            <tr :class="{sel: isDocSel(d), open: detail.kind === 'doc' && docId(detail.doc) === docId(d)}" @click="showDoc(d)">
+                              <td class="col-check" @click.stop><input type="checkbox" class="cb" :checked="isDocSel(d)" @change="toggleDoc(d)" :disabled="!pk"></td>
+                              <template x-for="c in docColumns" :key="c"><td class="mono cell" :class="{pkcol: c === pk, muted: d[c] === undefined}" x-text="d[c] === undefined ? '' : preview(d[c], 120)"></td></template>
+                            </tr>
+                          </template>
+                        </tbody>
+                      </table>
+                      <div class="list-state" x-show="docs.loading && !docs.items.length"><span class="spinner"></span><span x-text="t('list.loading')"></span></div>
+                      <div class="list-state error-box" x-show="docs.error" x-text="docs.error"></div>
+                      <div class="list-empty" x-show="!docs.loading && !docs.error && docs.loaded && !docs.items.length">
+                        <div class="empty-icon" x-html="icon('inbox', 26)"></div>
+                        <div x-text="docs.filter ? t('docs.noMatch') : t('docs.empty')"></div>
+                      </div>
+                    </div>
+                    <footer class="statusbar">
+                      <span x-text="t('docs.range', {range: docRange, total: fmtNum(docs.total)})"></span>
+                      <span class="spinner xs" x-show="docs.loading"></span>
+                      <span class="grow"></span>
+                      <select class="mini-select" :value="docs.limit" @change="setDocLimit(Number($event.target.value))">
+                        <template x-for="n in docPageSizes" :key="n"><option :value="n" x-text="t('docs.perPage', {n})" :selected="docs.limit === n"></option></template>
+                      </select>
+                      <button class="btn sm ghost icon-only" @click="docsPage(-1)" :disabled="docs.offset === 0"><span x-html="icon('chevronLeft', 14)"></span></button>
+                      <button class="btn sm ghost icon-only" @click="docsPage(1)" :disabled="docs.offset + docs.items.length >= docs.total"><span x-html="icon('chevronRight', 14)"></span></button>
+                    </footer>
+                  </div>
+                </template>
+
+                <!-- Search -->
+                <template x-if="tab === 'search'">
+                  <div class="tab-body search-tab" x-init="loadEmbedders()">
+                    <form class="search-form" @submit.prevent="search.offset = 0; runSearch()">
+                      <div class="row gap4">
+                        <label class="search grow big"><span x-html="icon('search', 16)"></span><input type="search" x-model="search.q" @input="searchSoon()" :placeholder="t('search.ph')" x-init="$nextTick(() => $el.focus())"></label>
+                        <button type="submit" class="btn primary" x-text="t('search.go')"></button>
+                      </div>
+                      <div class="search-opts">
+                        <label class="opt grow"><span x-text="t('search.filter')"></span><input class="input mono" x-model="search.filter" @change="searchSoon()" placeholder="genre = &quot;drama&quot; AND year > 2000" spellcheck="false"></label>
+                        <label class="opt"><span x-text="t('search.sort')"></span><input class="input mono" x-model="search.sort" @change="searchSoon()" placeholder="year:desc" spellcheck="false"></label>
+                        <label class="opt"><span x-text="t('search.facets')"></span><input class="input mono" x-model="search.facets" @change="searchSoon()" placeholder="genre, year" spellcheck="false"></label>
+                        <label class="opt narrow"><span x-text="t('search.limit')"></span><input class="input mono" type="number" min="0" x-model.number="search.limit" @change="searchSoon()"></label>
+                        <label class="opt"><span x-text="t('search.matching')"></span>
+                          <select class="input" x-model="search.matchingStrategy" @change="searchSoon()"><template x-for="m in ['last', 'all', 'frequency']" :key="m"><option :value="m" x-text="m"></option></template></select></label>
+                        <label class="opt"><span x-text="t('search.searchOn')"></span><input class="input mono" x-model="search.searchOn" @change="searchSoon()" placeholder="title, overview" spellcheck="false"></label>
+                        <label class="opt" x-show="embedderNames.length"><span x-text="t('search.hybrid')"></span>
+                          <select class="input" x-model="search.embedder" @change="searchSoon()"><option value="" x-text="t('search.keywordOnly')"></option><template x-for="e in embedderNames" :key="e"><option :value="e" x-text="e"></option></template></select></label>
+                        <label class="opt narrow" x-show="search.embedder"><span x-text="t('search.ratio')"></span><input class="input mono" type="number" min="0" max="1" step="0.1" x-model.number="search.semanticRatio" @change="searchSoon()"></label>
+                      </div>
+                      <div class="row gap wrap-row">
+                        <label class="check-row sm"><input type="checkbox" class="cb" x-model="search.live"><span x-text="t('search.live')"></span></label>
+                        <label class="check-row sm"><input type="checkbox" class="cb" x-model="search.showScore" @change="searchSoon()"><span x-text="t('search.score')"></span></label>
+                        <label class="check-row sm"><input type="checkbox" class="cb" x-model="search.showDetails" @change="searchSoon()"><span x-text="t('search.details')"></span></label>
+                        <span class="grow"></span>
+                        <button type="button" class="btn ghost sm" @click="search.showRequest = !search.showRequest"><span x-html="icon('code', 13)"></span><span x-text="t('search.request')"></span></button>
+                        <button type="button" class="btn ghost sm" @click="copySearchCurl()"><span x-html="icon('copy', 13)"></span><span>curl</span></button>
+                      </div>
+                      <div class="request-box" x-show="search.showRequest">
+                        <label class="muted xs" x-text="t('search.extra')"></label>
+                        <textarea class="input mono code-input" rows="3" x-model="search.extra" placeholder='{"distinct": "sku", "rankingScoreThreshold": 0.2}' spellcheck="false"></textarea>
+                        <pre class="code" x-html="highlight(searchRequestText, 'json')"></pre>
+                      </div>
+                    </form>
+                    <div class="search-results">
+                      <div class="results-head">
+                        <span x-show="search.result" x-text="search.similarOf ? t('search.similarTo', {id: search.similarOf, n: search.result?.hits.length}) : t('search.found', {n: searchTotal, ms: search.result?.processingTimeMs})"></span>
+                        <span class="spinner xs" x-show="search.loading"></span>
+                        <span class="grow"></span>
+                        <button class="btn ghost sm icon-only" @click="searchPage(-1)" :disabled="!search.offset"><span x-html="icon('chevronLeft', 14)"></span></button>
+                        <span class="muted sm" x-show="search.result" x-text="t('search.offset', {n: search.offset || 0})"></span>
+                        <button class="btn ghost sm icon-only" @click="searchPage(1)" :disabled="!search.result || search.result.hits.length < search.limit"><span x-html="icon('chevronRight', 14)"></span></button>
+                      </div>
+                      <div class="error-box" x-show="search.error" x-text="search.error"></div>
+                      <div class="facets" x-show="facetGroups.length">
+                        <template x-for="g in facetGroups" :key="g.attr">
+                          <div class="facet">
+                            <div class="facet-head"><span class="mono strong" x-text="g.attr"></span>
+                              <span class="muted xs" x-show="g.stats" x-text="g.stats ? `min ${g.stats.min} · max ${g.stats.max}` : ''"></span>
+                              <span class="grow"></span>
+                              <input class="facet-q" type="search" :placeholder="t('search.facetSearch')" x-model="search.facetQ[g.attr]" @keydown.enter.prevent="facetSearch(g.attr)"></div>
+                            <div class="facet-values">
+                              <template x-for="v in (search.facetHits[g.attr] ? search.facetHits[g.attr].map(h => [h.value, h.count]) : g.values)" :key="v[0]">
+                                <button class="fchip" @click="addFacetFilter(g.attr, v[0])" :title="t('search.addFilter')"><span x-text="v[0]"></span><span class="seg-n" x-text="fmtNum(v[1])"></span></button>
+                              </template>
+                            </div>
+                          </div>
+                        </template>
+                      </div>
+                      <template x-for="(hit, i) in search.result?.hits || []" :key="i">
+                        <div class="hit" @click="showDoc(hit)" :class="{open: detail.kind === 'doc' && docId(detail.doc) === docId(hit)}">
+                          <div class="hit-head"><span class="mono strong" x-text="hitTitle(hit) || '#' + (i + 1)"></span><span class="grow"></span>
+                            <span class="score" x-show="hit._rankingScore != null" :title="t('search.scoreHint')" x-text="Number(hit._rankingScore).toFixed(4)"></span></div>
+                          <div class="hit-fields">
+                            <template x-for="f in hitFields(hit)" :key="f.k"><div class="hf"><span class="hf-k mono" x-text="f.k"></span><span class="hf-v" x-html="f.html"></span></div></template>
+                          </div>
+                        </div>
+                      </template>
+                      <div class="list-empty" x-show="search.result && !search.result.hits.length && !search.loading">
+                        <div class="empty-icon" x-html="icon('search', 26)"></div><div x-text="t('search.none')"></div>
+                      </div>
+                    </div>
+                  </div>
+                </template>
+
+                <!-- Settings -->
+                <template x-if="tab === 'settings'">
+                  <div class="tab-body settings-tab">
+                    <div class="state-bar">
+                      <span class="muted sm" x-text="t('set.hint')"></span>
+                      <span class="grow"></span>
+                      <button class="btn sm ghost" @click="sets.whole ? (sets.whole = false) : openWholeSettings()" :disabled="!sets.orig"><span x-html="icon('code', 13)"></span><span x-text="sets.whole ? t('set.perSetting') : t('set.whole')"></span></button>
+                      <button class="btn sm ghost danger" @click="askResetAllSettings()" :disabled="readOnly || !sets.orig" x-text="t('set.resetAll')"></button>
+                      <button class="btn sm" @click="loadSettings()" :disabled="sets.loading"><span x-html="icon('refresh', 13)"></span><span x-text="t('set.reload')"></span></button>
+                      <button class="btn sm primary" @click="reviewSettings()" :disabled="readOnly || !changedSettings.length" x-text="t('set.save', {n: changedSettings.length})"></button>
+                    </div>
+                    <div class="error-box" x-show="sets.error" x-text="sets.error"></div>
+                    <div class="list-state" x-show="sets.loading && !sets.orig"><span class="spinner"></span><span x-text="t('list.loading')"></span></div>
+                    <template x-if="sets.orig && sets.whole">
+                      <div class="whole-settings">
+                        <p class="muted sm" x-text="t('set.wholeHint')"></p>
+                        <textarea class="input mono code-input grow-area" x-model="sets.wholeText" spellcheck="false"></textarea>
+                        <div class="error-box sm" x-show="sets.wholeError" x-text="sets.wholeError"></div>
+                        <div class="row gap"><span class="grow"></span>
+                          <button class="btn sm" @click="copy(sets.wholeText)"><span x-html="icon('copy', 13)"></span><span x-text="t('common.copy')"></span></button>
+                          <button class="btn sm primary" @click="applyWholeSettings()" x-text="t('set.applyWhole')"></button></div>
+                      </div>
+                    </template>
+                    <template x-if="sets.orig && !sets.whole">
+                      <div class="settings-split">
+                        <div class="settings-list">
+                          <template x-for="k in settingKeys" :key="k">
+                            <button class="set-row" :class="{active: sets.key === k}" @click="sets.key = k">
+                              <span class="mono ellipsis" x-text="k"></span><span class="grow"></span><span class="dot" x-show="settingChanged(k)" :title="t('set.changed')"></span>
+                            </button>
+                          </template>
+                        </div>
+                        <template x-if="sets.key && sets.drafts[sets.key]">
+                          <div class="setting-editor">
+                            <div class="row gap"><h3 class="mono" x-text="sets.key"></h3><span class="grow"></span>
+                              <button class="btn ghost sm" x-show="settingChanged(sets.key)" @click="revertSetting(sets.key)" x-text="t('set.revert')"></button>
+                              <button class="btn ghost sm" x-show="sets.drafts[sets.key].kind === 'lines'" @click="switchToJson(sets.key)" x-text="t('set.asJson')"></button>
+                              <button class="btn ghost sm" @click="resetSettingDefault(sets.key)" :disabled="readOnly" x-text="t('set.resetDefault')"></button></div>
+                            <p class="muted sm" x-text="t('setting.' + sets.key) === 'setting.' + sets.key ? t('set.noDoc') : t('setting.' + sets.key)"></p>
+                            <template x-if="sets.drafts[sets.key].kind === 'lines'">
+                              <div class="grow-col"><textarea class="input mono code-input grow-area" x-model="sets.drafts[sets.key].text" spellcheck="false" :placeholder="t('set.linesPh')"></textarea>
+                                <div class="hint" x-text="t('set.linesHint')"></div></div>
+                            </template>
+                            <template x-if="sets.drafts[sets.key].kind === 'text'">
+                              <div><input class="input mono" x-model="sets.drafts[sets.key].text" :placeholder="t('set.nullPh')"></div>
+                            </template>
+                            <template x-if="sets.drafts[sets.key].kind === 'number'">
+                              <div><input class="input mono narrow" type="number" min="0" x-model="sets.drafts[sets.key].text" :placeholder="t('set.nullPh')"></div>
+                            </template>
+                            <template x-if="sets.drafts[sets.key].kind === 'select'">
+                              <div class="segmented wide"><template x-for="o in settingOptions(sets.key)" :key="o"><button :class="{on: sets.drafts[sets.key].text === o}" @click="sets.drafts[sets.key].text = o" x-text="o"></button></template></div>
+                            </template>
+                            <template x-if="sets.drafts[sets.key].kind === 'bool'">
+                              <label class="check-row"><input type="checkbox" class="cb" x-model="sets.drafts[sets.key].text"><span x-text="t('set.enabled')"></span></label>
+                            </template>
+                            <template x-if="sets.drafts[sets.key].kind === 'json'">
+                              <div class="grow-col"><textarea class="input mono code-input grow-area" x-model="sets.drafts[sets.key].text" spellcheck="false"></textarea>
+                                <div class="note-warn sm" x-show="sets.key === 'embedders'" x-text="t('set.embeddersNote')"></div></div>
+                            </template>
+                            <div class="error-box sm" x-show="settingError" x-text="settingError"></div>
+                          </div>
+                        </template>
+                      </div>
+                    </template>
+                  </div>
+                </template>
+
+                <!-- Statistics -->
+                <template x-if="tab === 'stats'">
+                  <div class="tab-body page" x-init="loadIndexStats()">
+                    <div class="error-box" x-show="istatsError" x-text="istatsError"></div>
+                    <div class="cards" x-show="istats">
+                      <div class="card"><div class="card-k" x-text="t('srv.documents')"></div><div class="card-v" x-text="fmtNum(istats?.numberOfDocuments)"></div></div>
+                      <div class="card"><div class="card-k" x-text="t('st.rawSize')"></div><div class="card-v" x-text="fmtSize(istats?.rawDocumentDbSize)"></div></div>
+                      <div class="card"><div class="card-k" x-text="t('st.avgSize')"></div><div class="card-v" x-text="fmtSize(istats?.avgDocumentSize)"></div></div>
+                      <div class="card" x-show="istats?.indexSize != null"><div class="card-k" x-text="t('st.indexSize')"></div><div class="card-v" x-text="fmtSize(istats?.indexSize)"></div><div class="muted xs" x-show="istats?.usedIndexSize != null" x-text="t('srv.usedSize', {n: fmtSize(istats?.usedIndexSize)})"></div></div>
+                      <div class="card"><div class="card-k" x-text="t('st.embeddings')"></div><div class="card-v" x-text="fmtNum(istats?.numberOfEmbeddings ?? 0)"></div><div class="muted xs" x-text="t('st.embedded', {n: fmtNum(istats?.numberOfEmbeddedDocuments ?? 0)})"></div></div>
+                      <div class="card"><div class="card-k" x-text="t('st.state')"></div><div class="card-v sm" x-text="istats?.isIndexing ? t('idx.indexing') : t('st.idle')"></div></div>
+                    </div>
+                    <div class="meta-line muted sm" x-show="indexInfo" x-text="t('st.dates', {c: fmtTime(indexInfo?.createdAt), u: fmtTime(indexInfo?.updatedAt)})"></div>
+                    <div class="section-head"><h3 x-text="t('st.fields', {n: fieldRows.length})"></h3></div>
+                    <div class="table-box">
+                      <table class="grid-table">
+                        <thead><tr><th x-text="t('st.field')"></th><th class="col-num w100" x-text="t('srv.documents')"></th><th class="w180" x-text="t('st.share')"></th></tr></thead>
+                        <tbody>
+                          <template x-for="r in fieldRows" :key="r.k">
+                            <tr><td class="mono ellipsis" x-text="r.k" :class="{pkcol: r.k === pk}"></td><td class="col-num" x-text="fmtNum(r.n)"></td>
+                              <td><div class="row gap"><div class="bar grow"><div class="fill" :style="`width:${r.pct}%`"></div></div><span class="muted xs w40" x-text="r.pct + '%'"></span></div></td></tr>
+                          </template>
+                        </tbody>
+                      </table>
+                    </div>
+                  </div>
+                </template>
+              </div>
+            </template>
+
+            <!-- ============ Tasks and batches ============ -->
+            <template x-if="view === 'tasks'">
+              <div class="tab-body">
+                <div class="page-head">
+                  <div class="segmented"><template x-for="m in ['tasks', 'batches']" :key="m"><button :class="{on: tasks.mode === m}" @click="setTaskMode(m)" x-text="t('tasks.' + m)"></button></template></div>
+                  <span class="grow"></span>
+                  <template x-if="tasks.mode === 'tasks'">
+                    <div class="row gap4">
+                      <button class="btn sm" @click="cancelMatching()" :disabled="readOnly" :title="t('tasks.cancelAllHint')"><span x-html="icon('x', 13)"></span><span class="lbl" x-text="t('tasks.cancelAll')"></span></button>
+                      <button class="btn sm danger" @click="deleteMatching()" :disabled="readOnly" :title="t('tasks.deleteAllHint')"><span x-html="icon('trash', 13)"></span><span class="lbl" x-text="t('tasks.deleteAll')"></span></button>
+                    </div>
+                  </template>
+                </div>
+                <form class="filter-bar" @submit.prevent="loadTasks()">
+                  <div class="segmented states">
+                    <template x-for="s in taskStatuses" :key="s"><button type="button" :class="{on: tasks.statuses.includes(s)}" @click="toggleStatus(s)"><span class="dot-s" :class="statusCls(s)"></span><span x-text="t('status.' + s)"></span></button></template>
+                  </div>
+                  <select class="input sm-input" x-model="tasks.type" @change="loadTasks()">
+                    <option value="" x-text="t('tasks.allTypes')"></option>
+                    <template x-for="ty in taskTypes" :key="ty"><option :value="ty" x-text="t('type.' + ty) === 'type.' + ty ? ty : t('type.' + ty)"></option></template>
+                  </select>
+                  <input class="input sm-input mono" list="index-names" x-model="tasks.indexUid" :placeholder="t('tasks.index')" @change="loadTasks()">
+                  <datalist id="index-names"><template x-for="x in indexes" :key="x.uid"><option :value="x.uid"></option></template></datalist>
+                  <input class="input sm-input mono narrow" x-model="tasks.uids" :placeholder="tasks.mode === 'batches' ? t('tasks.batchUids') : t('tasks.uids')" @change="loadTasks()">
+                </form>
+                <div class="state-bar" x-show="tasks.selected.length">
+                  <span class="sel-count" x-text="t('tb.selected', {n: tasks.selected.length})"></span>
+                  <button class="btn sm" @click="cancelTasks(selectedTasks.filter(x => !FINISHED.includes(x.status)).map(x => x.uid))" :disabled="readOnly || !selectedTasks.some(x => !FINISHED.includes(x.status))"><span x-html="icon('x', 13)"></span><span x-text="t('tasks.cancel')"></span></button>
+                  <button class="btn sm danger" @click="deleteTasks(selectedTasks.filter(x => FINISHED.includes(x.status)).map(x => x.uid))" :disabled="readOnly || !selectedTasks.some(x => FINISHED.includes(x.status))"><span x-html="icon('trash', 13)"></span><span x-text="t('tasks.delete')"></span></button>
+                </div>
+                <div class="table-wrap">
+                  <table class="grid-table tasks-table">
+                    <thead><tr>
+                      <th class="col-check" x-show="tasks.mode === 'tasks'"></th>
+                      <th class="w70">UID</th><th class="w100" x-text="t('tasks.status')"></th>
+                      <th class="w180" x-text="tasks.mode === 'tasks' ? t('tasks.type') : t('tasks.contents')"></th>
+                      <th x-text="tasks.mode === 'tasks' ? t('tasks.index') : t('tasks.progressCol')"></th>
+                      <th class="w160" x-text="t('tasks.enqueued')"></th><th class="w80 col-num" x-text="t('tasks.duration')"></th>
+                    </tr></thead>
+                    <tbody>
+                      <template x-for="tk in tasks.items" :key="tk.uid">
+                        <tr :class="{sel: isTaskSel(tk), open: detail.task && detail.task.uid === tk.uid}" @click="showTask(tk)">
+                          <td class="col-check" x-show="tasks.mode === 'tasks'" @click.stop><input type="checkbox" class="cb" :checked="isTaskSel(tk)" @change="toggleTask(tk)"></td>
+                          <td class="mono" x-text="'#' + tk.uid"></td>
+                          <td><span class="status" :class="statusCls(tk.status || (tk.finishedAt ? 'succeeded' : 'processing'))" x-text="t('status.' + (tk.status || (tk.finishedAt ? 'succeeded' : 'processing')))"></span></td>
+                          <td class="ellipsis" x-text="tasks.mode === 'tasks' ? (t('type.' + tk.type) === 'type.' + tk.type ? tk.type : t('type.' + tk.type)) : Object.keys(tk.stats?.types || {}).join(', ')"></td>
+                          <td class="ellipsis"><span class="mono" x-text="tasks.mode === 'tasks' ? taskIndex(tk) : Object.keys(tk.stats?.indexUids || {}).join(', ')"></span>
+                            <span class="muted sm" x-show="tasks.mode === 'tasks'" x-text="' ' + taskSummary(tk)"></span>
+                            <span class="error sm" x-show="tk.error" x-text="' ' + (tk.error?.message || '')"></span></td>
+                          <td class="muted sm" x-text="fmtTime(tk.enqueuedAt || tk.startedAt, true)"></td>
+                          <td class="col-num muted sm" x-text="fmtISODur(tk.duration)"></td>
+                        </tr>
+                      </template>
+                    </tbody>
+                  </table>
+                  <div class="list-state" x-show="tasks.loading && !tasks.items.length"><span class="spinner"></span><span x-text="t('list.loading')"></span></div>
+                  <div class="list-state error-box" x-show="tasks.error" x-text="tasks.error"></div>
+                  <div class="list-empty" x-show="!tasks.loading && !tasks.error && !tasks.items.length"><div class="empty-icon" x-html="icon('inbox', 26)"></div><div x-text="t('tasks.none')"></div></div>
+                  <div class="list-state" x-show="tasks.next != null && tasks.items.length"><button class="btn" @click="loadTasks(true)" :disabled="tasks.loading"><span x-html="icon('chevronDown', 14)"></span><span x-text="t('tasks.more')"></span></button></div>
+                </div>
+                <footer class="statusbar"><span x-text="tasks.total != null ? t('tasks.shown', {n: fmtNum(tasks.items.length), total: fmtNum(tasks.total)}) : t('tasks.shownNoTotal', {n: fmtNum(tasks.items.length)})"></span></footer>
+              </div>
+            </template>
+
+            <!-- ============ API keys ============ -->
+            <template x-if="view === 'keys'">
+              <div class="page">
+                <div class="section-head"><h2 class="page-title" x-text="t('nav.keys')"></h2><span class="grow"></span>
+                  <button class="btn sm" @click="openToken()" :disabled="!keys.items.length"><span x-html="icon('ticket', 13)"></span><span x-text="t('keys.token')"></span></button>
+                  <button class="btn sm primary" @click="openKeyEditor()" :disabled="readOnly"><span x-html="icon('plus', 13)"></span><span x-text="t('keys.create')"></span></button></div>
+                <p class="muted sm" x-text="t('keys.hint')"></p>
+                <div class="error-box" x-show="keys.error" x-text="keys.error"></div>
+                <div class="list-state" x-show="keys.loading && !keys.items.length"><span class="spinner"></span></div>
+                <div class="key-cards">
+                  <template x-for="k in keys.items" :key="k.uid">
+                    <div class="key-card">
+                      <div class="row gap"><span class="strong" x-text="k.name || t('keys.unnamed')"></span>
+                        <span class="badge warn" x-show="k.expiresAt && new Date(k.expiresAt) < new Date()" x-text="t('keys.expired')"></span>
+                        <span class="grow"></span>
+                        <button class="btn ghost sm icon-only" @click="openToken(k)" :title="t('keys.token')"><span x-html="icon('ticket', 14)"></span></button>
+                        <button class="btn ghost sm icon-only" @click="openKeyEditor(k)" :disabled="readOnly" :title="t('keys.edit')"><span x-html="icon('pencil', 14)"></span></button>
+                        <button class="btn ghost sm icon-only danger" @click="askDeleteKey(k)" :disabled="readOnly" :title="t('keys.delete')"><span x-html="icon('trash', 14)"></span></button></div>
+                      <div class="muted sm" x-show="k.description" x-text="k.description"></div>
+                      <div class="key-line"><span class="k" x-text="t('keys.key')"></span><code class="mono sel-text" x-text="keys.reveal[k.uid] ? k.key : maskKey(k.key)"></code>
+                        <button class="btn ghost sm icon-only" @click="keys.reveal[k.uid] = !keys.reveal[k.uid]" :title="t('keys.reveal')"><span x-html="icon('eye', 13)"></span></button>
+                        <button class="btn ghost sm icon-only" @click="copy(k.key)" :title="t('common.copy')"><span x-html="icon('copy', 13)"></span></button></div>
+                      <div class="key-line"><span class="k">uid</span><code class="mono sel-text" x-text="k.uid"></code></div>
+                      <div class="key-line"><span class="k" x-text="t('keys.actions')"></span><span class="chips"><template x-for="a in k.actions" :key="a"><span class="tag mono" x-text="a"></span></template></span></div>
+                      <div class="key-line"><span class="k" x-text="t('keys.indexes')"></span><span class="chips"><template x-for="x in k.indexes" :key="x"><span class="tag mono" x-text="x"></span></template></span></div>
+                      <div class="key-line muted sm"><span class="k" x-text="t('keys.expires')"></span><span x-text="k.expiresAt ? fmtTime(k.expiresAt) : t('keys.never')"></span><span class="grow"></span><span x-text="t('keys.createdAt', {t: fmtTime(k.createdAt)})"></span></div>
+                    </div>
+                  </template>
+                </div>
+              </div>
+            </template>
+
+            <!-- ============ Operations ============ -->
+            <template x-if="view === 'ops'">
+              <div class="page">
+                <h2 class="page-title" x-text="t('nav.ops')"></h2>
+                <div class="ops-grid">
+                  <div class="op-card">
+                    <h3 x-text="t('ops.backup')"></h3>
+                    <p class="muted sm" x-text="t('ops.backupHint')"></p>
+                    <div class="row gap4">
+                      <button class="btn sm" @click="askDump()" :disabled="readOnly"><span x-html="icon('download', 13)"></span><span x-text="t('ops.dump')"></span></button>
+                      <button class="btn sm" @click="askSnapshot()" :disabled="readOnly"><span x-html="icon('camera', 13)"></span><span x-text="t('ops.snapshot')"></span></button>
+                    </div>
+                  </div>
+                  <div class="op-card">
+                    <h3 x-text="t('ops.remote')"></h3>
+                    <p class="muted sm" x-text="t('ops.remoteHint')"></p>
+                    <button class="btn sm" @click="openExportRemote()" :disabled="readOnly"><span x-html="icon('upload', 13)"></span><span x-text="t('ops.remoteBtn')"></span></button>
+                  </div>
+                  <div class="op-card">
+                    <h3 x-text="t('ops.taskQueue')"></h3>
+                    <p class="muted sm" x-text="t('ops.taskQueueHint')"></p>
+                    <div class="row gap4">
+                      <button class="btn sm" @click="go('tasks')"><span x-html="icon('list', 13)"></span><span x-text="t('nav.tasks')"></span></button>
+                      <button class="btn sm" @click="askCompactTasks()" :disabled="readOnly || !features.taskQueueCompactionRoute" :title="features.taskQueueCompactionRoute ? '' : t('docs.needFeature', {f: 'taskQueueCompactionRoute'})"><span x-html="icon('archiveDown', 13)"></span><span x-text="t('ops.compactTasks')"></span></button>
+                    </div>
+                  </div>
+                  <div class="op-card">
+                    <h3 x-text="t('ops.logs')"></h3>
+                    <p class="muted sm" x-text="t('ops.logsHint')"></p>
+                    <div class="row gap4 wrap-row">
+                      <template x-for="lv in ['error', 'warn', 'info', 'debug', 'trace']" :key="lv"><button class="btn sm" @click="setLogLevel(lv)" :disabled="readOnly || !features.logsRoute" x-text="lv"></button></template>
+                    </div>
+                  </div>
+                </div>
+
+                <div class="section-head"><h3 x-text="t('ops.features')"></h3></div>
+                <p class="muted sm" x-text="t('ops.featuresHint')"></p>
+                <div class="feature-grid">
+                  <template x-for="f in featureNames" :key="f">
+                    <label class="feature" :title="t('feature.' + f) === 'feature.' + f ? '' : t('feature.' + f)">
+                      <input type="checkbox" class="cb" :checked="features[f]" @change="toggleFeature(f)" :disabled="readOnly">
+                      <span class="mono" x-text="f"></span>
+                    </label>
+                  </template>
+                  <div class="muted sm" x-show="!featureNames.length" x-text="t('ops.noFeatures')"></div>
+                </div>
+
+                <div class="section-head"><h3 x-text="t('ops.webhooks')"></h3><span class="grow"></span>
+                  <button class="btn sm" @click="openWebhook()" :disabled="readOnly || ops.webhooks == null"><span x-html="icon('plus', 13)"></span><span x-text="t('ops.webhookAdd')"></span></button></div>
+                <div class="muted sm" x-show="ops.webhooksError" x-text="ops.webhooksError"></div>
+                <div class="table-box" x-show="ops.webhooks">
+                  <table class="grid-table">
+                    <tbody>
+                      <template x-for="w in ops.webhooks || []" :key="w.uuid">
+                        <tr><td class="mono ellipsis" x-text="w.url"></td><td class="muted sm w180 ellipsis" x-text="Object.keys(w.headers || {}).join(', ')"></td>
+                          <td class="w100"><button class="btn ghost sm icon-only" @click="openWebhook(w)" :disabled="readOnly || w.isEditable === false"><span x-html="icon('pencil', 13)"></span></button>
+                            <button class="btn ghost sm icon-only danger" @click="askDeleteWebhook(w)" :disabled="readOnly || w.isEditable === false"><span x-html="icon('trash', 13)"></span></button></td></tr>
+                      </template>
+                    </tbody>
+                  </table>
+                  <div class="list-state" x-show="ops.webhooks && !ops.webhooks.length" x-text="t('ops.noWebhooks')"></div>
+                </div>
+
+                <div class="section-head"><h3 x-text="t('ops.network')"></h3><span class="grow"></span>
+                  <button class="btn sm" @click="saveNetwork()" :disabled="readOnly || !ops.network" x-text="t('common.save')"></button></div>
+                <div class="muted sm" x-show="ops.networkError" x-text="ops.networkError"></div>
+                <textarea class="input mono code-input" rows="8" x-show="ops.network" x-model="ops.network" spellcheck="false"></textarea>
+
+                <div class="section-head"><h3 x-text="t('ops.metrics')"></h3><span class="grow"></span>
+                  <button class="btn sm" @click="loadMetrics()" :disabled="!features.metrics" :title="features.metrics ? '' : t('docs.needFeature', {f: 'metrics'})"><span x-html="icon('refresh', 13)"></span><span x-text="t('ops.loadMetrics')"></span></button></div>
+                <div class="muted sm" x-show="ops.metricsError" x-text="ops.metricsError"></div>
+                <pre class="code metrics" x-show="ops.metrics" x-text="ops.metrics"></pre>
+              </div>
+            </template>
+
+            <!-- ============ Request console ============ -->
+            <template x-if="view === 'console'">
+              <div class="tab-body console-view">
+                <form class="con-request" @submit.prevent="consoleSend()">
+                  <div class="row gap4">
+                    <select class="input method" x-model="con.method"><template x-for="m in ['GET', 'POST', 'PUT', 'PATCH', 'DELETE']" :key="m"><option :value="m" x-text="m"></option></template></select>
+                    <input class="input mono grow" x-ref="conPath" x-model="con.path" placeholder="/indexes" spellcheck="false" autocomplete="off">
+                    <select class="input route-pick" @change="pickRoute($event)" :title="t('con.routes')">
+                      <option value="" x-text="t('con.routes')"></option>
+                      <template x-for="r in apiRoutes" :key="r[0] + r[1]"><option :value="r[0] + ' ' + r[1]" x-text="r[0] + ' ' + r[1] + ' — ' + r[2]"></option></template>
+                    </select>
+                    <button type="button" class="btn danger" x-show="con.busy" @click="consoleCancel()" x-text="t('con.cancel')"></button>
+                    <button type="submit" class="btn primary" x-show="!con.busy" :disabled="conBlocked || !con.path.trim()" x-text="t('con.send')"></button>
+                  </div>
+                  <div class="muted xs route-doc" x-text="routeMatches.length ? routeMatches.join(' · ') : t('con.unknownRoute')"></div>
+                  <div class="note-warn sm" x-show="conBlocked" x-text="t('con.readOnly')"></div>
+                  <template x-if="conHasBody">
+                    <div class="con-body-box">
+                      <div class="row gap4">
+                        <span class="muted xs" x-text="t('con.body')"></span><span class="grow"></span>
+                        <select class="mini-select" x-model="con.contentType"><template x-for="ct in ['application/json', 'application/x-ndjson', 'text/csv']" :key="ct"><option :value="ct" x-text="ct"></option></template></select>
+                        <button type="button" class="btn ghost sm" @click="formatConsoleBody()" x-text="t('con.format')"></button>
+                      </div>
+                      <textarea class="input mono code-input" rows="8" x-model="con.body" spellcheck="false" placeholder="{}"></textarea>
+                    </div>
+                  </template>
+                  <div class="row gap4">
+                    <span class="muted xs" x-text="t('con.sendHint')"></span><span class="grow"></span>
+                    <button type="button" class="btn ghost sm" @click="copyConsoleCurl()"><span x-html="icon('copy', 13)"></span><span x-text="t('con.copyCurl')"></span></button>
+                  </div>
+                </form>
+                <div class="con-split">
+                  <div class="con-response">
+                    <div class="error-box" x-show="con.error" x-text="con.error"></div>
+                    <div class="list-state" x-show="con.busy"><span class="spinner"></span><span x-text="t('con.waiting')"></span></div>
+                    <template x-if="con.resp">
+                      <div class="resp">
+                        <div class="row gap resp-head">
+                          <span class="status-code" :class="statusClass" x-text="con.resp.status + ' ' + con.resp.statusText"></span>
+                          <span class="muted sm" x-text="con.resp.ms + ' ms · ' + fmtSize(con.resp.size)"></span>
+                          <span class="note-warn xs" x-show="con.resp.truncated" x-text="t('con.truncated')"></span>
+                          <span class="note-warn xs" x-show="con.resp.canceled" x-text="t('con.partial')"></span>
+                          <span class="grow"></span>
+                          <button class="btn ghost sm" @click="con.showHeaders = !con.showHeaders" x-text="t('con.headers')"></button>
+                          <button class="btn ghost sm icon-only" @click="copy(con.resp.body)" :title="t('common.copy')"><span x-html="icon('copy', 13)"></span></button>
+                          <button class="btn ghost sm icon-only" @click="saveText('meilisearch-response.json', con.resp.body)" :title="t('common.save')"><span x-html="icon('download', 13)"></span></button>
+                        </div>
+                        <div class="headers" x-show="con.showHeaders"><template x-for="(h, i) in con.resp.headers" :key="i"><div class="mono xs"><span class="muted" x-text="h[0] + ': '"></span><span x-text="h[1]"></span></div></template></div>
+                        <pre class="code resp-body" x-html="highlight(con.resp.pretty, 'json')"></pre>
+                      </div>
+                    </template>
+                    <div class="list-empty" x-show="!con.resp && !con.busy && !con.error"><div class="empty-icon" x-html="icon('terminal', 26)"></div><div x-text="t('con.empty')"></div></div>
+                  </div>
+                  <aside class="con-history">
+                    <div class="k" x-text="t('con.history')"></div>
+                    <template x-for="(h, i) in con.history" :key="i">
+                      <button class="hist" @click="useHistory(h)" :title="h.body"><span class="mono xs method-tag" x-text="h.method"></span><span class="mono xs ellipsis" x-text="h.path"></span></button>
+                    </template>
+                    <div class="muted xs" x-show="!con.history.length" x-text="t('con.noHistory')"></div>
+                  </aside>
+                </div>
+              </div>
+            </template>
+          </section>
+
+          <!-- ============ Detail drawer (document, task, batch) ============ -->
+          <aside class="detail" x-show="detail.kind" x-transition:enter.opacity.duration.150ms :style="widths.detail ? `width:${widths.detail}px` : ''" x-ref="detail">
+            <div class="resizer left" @mousedown.prevent="startDrag('detail', $event)" @dblclick="resetWidth('detail')" :title="t('side.resize')"></div>
+            <div class="detail-head">
+              <span class="strong mono ellipsis" x-text="(detail.kind === 'doc' ? t('docs.doc') + ' ' : detail.kind === 'task' ? t('tasks.task') + ' ' : '') + detail.title"></span>
+              <span class="status" x-show="detail.task?.status" :class="statusCls(detail.task?.status)" x-text="t('status.' + detail.task?.status)"></span>
+              <span class="grow"></span>
+              <button class="btn icon-only ghost" @click="copy(detail.raw)" :title="t('common.copy')"><span x-html="icon('copy')"></span></button>
+              <button class="btn icon-only ghost" x-show="detail.kind === 'doc'" @click="reloadDoc()" :title="t('tb.refresh')"><span x-html="icon('refresh')"></span></button>
+              <button class="btn icon-only ghost" @click="closeDetail()" :title="t('common.close') + ' (Esc)'"><span x-html="icon('x')"></span></button>
+            </div>
+            <div class="error-box detail-error" x-show="detail.error" x-text="detail.error"></div>
+            <template x-if="detail.task?.error">
+              <div class="error-box detail-error"><div class="strong" x-text="detail.task.error.code"></div><div x-text="detail.task.error.message"></div></div>
+            </template>
+            <div class="detail-scroll">
+              <pre class="code body-view wrap" x-html="highlight(detail.raw, 'json')"></pre>
+            </div>
+            <div class="detail-actions" x-show="detail.kind === 'doc'">
+              <button class="btn sm" @click="openDocEditor('edit', detail.doc)" :disabled="readOnly || !docId(detail.doc)"><span x-html="icon('pencil', 13)"></span><span x-text="t('docs.edit')"></span></button>
+              <button class="btn sm" @click="openDocEditor('copy', detail.doc)" :disabled="readOnly"><span x-html="icon('copy', 13)"></span><span x-text="t('docs.duplicate')"></span></button>
+              <button class="btn sm" @click="findSimilar(detail.doc)" x-show="embedderNames.length"><span x-html="icon('sparkles', 13)"></span><span x-text="t('docs.similar')"></span></button>
+              <span class="grow"></span>
+              <button class="btn sm danger" @click="askDeleteDocs([docId(detail.doc)])" :disabled="readOnly || !docId(detail.doc)"><span x-html="icon('trash', 13)"></span><span x-text="t('docs.delete')"></span></button>
+            </div>
+            <div class="detail-actions" x-show="detail.kind === 'task'">
+              <button class="btn sm" x-show="detail.task?.batchUid != null" @click="openBatch(detail.task.batchUid)"><span x-html="icon('layers', 13)"></span><span x-text="t('tasks.viewBatch', {uid: detail.task?.batchUid})"></span></button>
+              <button class="btn sm" x-show="detail.task?.canceledBy != null" @click="openTask(detail.task.canceledBy)" x-text="t('tasks.canceledBy', {uid: detail.task?.canceledBy})"></button>
+              <button class="btn sm" x-show="features.getTaskDocumentsRoute && detail.task?.type === 'documentAdditionOrUpdate' && ['enqueued', 'processing'].includes(detail.task?.status)" @click="taskDocuments(detail.task.uid)"><span x-html="icon('file', 13)"></span><span x-text="t('tasks.showPayload')"></span></button>
+              <span class="grow"></span>
+              <button class="btn sm" x-show="detail.task && !FINISHED.includes(detail.task.status)" @click="cancelTasks([detail.task.uid])" :disabled="readOnly" x-text="t('tasks.cancel')"></button>
+            </div>
+          </aside>
+        </div>
+      </div>
+    </template>
+  </main>
+
+  <!-- ============ Modals ============ -->
+  <div class="modal-mask" x-show="modal.type" x-transition.opacity.duration.120ms @mousedown.self="modal.type !== 'op' || modal.op?.finished ? closeModal() : null">
+    <div class="modal" :class="{wide: ['conn', 'docEdit', 'settingsSave', 'key', 'token', 'editFn', 'remote', 'webhook'].includes(modal.type)}" role="dialog" aria-modal="true">
+
+      <!-- Generic confirmation -->
+      <template x-if="modal.type === 'confirm'">
+        <div>
+          <h3 :class="{'danger-title': modal.danger}"><span x-show="modal.danger" x-html="icon('alert', 18)"></span><span x-text="modal.title"></span></h3>
+          <p x-text="modal.value"></p>
+          <ul class="key-list" x-show="modal.items.length"><template x-for="x in modal.items.slice(0, 10)" :key="x"><li class="ellipsis" x-text="x"></li></template></ul>
+          <p class="muted sm" x-show="modal.items.length > 10" x-text="t('del.more', {n: modal.items.length - 10})"></p>
+          <template x-if="modal.key">
+            <label class="field"><span x-text="t('confirm.type', {name: modal.key})"></span><input class="input mono" x-model="modal.confirmText" :placeholder="modal.key" x-init="$nextTick(() => $el.focus())"></label>
+          </template>
+        </div>
+      </template>
+
+      <!-- Create / rename index -->
+      <template x-if="modal.type === 'createIndex' || modal.type === 'renameIndex'">
+        <form @submit.prevent="confirmModal()" autocomplete="off">
+          <h3 x-text="modal.type === 'createIndex' ? t('idx.create') : t('idx.renameTitle', {uid: index})"></h3>
+          <div class="form-grid">
+            <label for="ix-uid" class="req" x-text="t('idx.uid')"></label>
+            <div><input id="ix-uid" class="input mono" x-model="modal.form.uid" placeholder="movies" spellcheck="false" x-init="$nextTick(() => $el.focus())">
+              <div class="hint" x-text="t('idx.uidHint')"></div></div>
+            <label for="ix-pk">primaryKey</label>
+            <div><input id="ix-pk" class="input mono" x-model="modal.form.primaryKey" placeholder="id" spellcheck="false" :disabled="modal.type === 'renameIndex' && (indexInfo?.docs || 0) > 0">
+              <div class="hint" x-text="modal.type === 'renameIndex' && (indexInfo?.docs || 0) > 0 ? t('idx.pkLocked') : t('idx.pkHint')"></div></div>
+          </div>
+        </form>
+      </template>
+
+      <template x-if="modal.type === 'swap'">
+        <form @submit.prevent="confirmModal()">
+          <h3 x-text="t('idx.swapTitle', {uid: index})"></h3>
+          <p class="muted sm" x-text="t('idx.swapHint')"></p>
+          <div class="field"><span x-text="t('idx.swapWith')"></span>
+            <select class="input mono" x-model="modal.form.other"><option value=""></option><template x-for="x in indexes.filter(x => x.uid !== index)" :key="x.uid"><option :value="x.uid" x-text="x.uid"></option></template></select></div>
+          <label class="check-row sm" x-show="since('1.18')"><input type="checkbox" class="cb" x-model="modal.form.rename"><span x-text="t('idx.swapRename')"></span></label>
+        </form>
+      </template>
+
+      <!-- Add / edit documents -->
+      <template x-if="modal.type === 'docEdit'">
+        <form @submit.prevent="confirmModal()">
+          <h3 x-text="modal.form.mode === 'edit' ? t('docs.editTitle', {id: modal.key}) : t('docs.addTitle', {uid: index})"></h3>
+          <p class="muted sm" x-text="modal.form.mode === 'edit' ? (modal.form.partial ? t('docs.editPartialHint') : t('docs.editHint')) : t('docs.addHint')"></p>
+          <textarea class="input mono code-input body-input" rows="16" x-model="modal.form.text" spellcheck="false" x-init="$nextTick(() => $el.focus())"></textarea>
+          <div class="row gap wrap-row opts-row">
+            <label class="check-row sm" x-show="modal.form.mode !== 'edit'"><input type="checkbox" class="cb" x-model="modal.form.update"><span x-text="t('docs.updateMode')"></span></label>
+            <label class="opt-inline" x-show="!pk && modal.form.mode !== 'edit'"><span class="muted sm">primaryKey</span><input class="input mono narrow" x-model="modal.form.primaryKey" placeholder="id"></label>
+            <span class="grow"></span>
+            <button type="button" class="btn ghost sm" @click="try { modal.form.text = toJSONText(parseJSON(modal.form.text), 2); modal.error = '' } catch (e) { modal.error = t('docs.badJson', {err: e.message}) }" x-text="t('con.format')"></button>
+          </div>
+          <div class="error-box sm" x-show="modal.error" x-text="modal.error"></div>
+          <div class="modal-actions">
+            <button type="button" class="btn" @click="closeModal()" x-text="t('common.cancel')"></button>
+            <button type="submit" class="btn primary" :disabled="modal.busy" x-text="modal.form.mode === 'edit' ? t('common.save') : t('docs.addSubmit')"></button>
+          </div>
+        </form>
+      </template>
+
+      <template x-if="modal.type === 'editFn'">
+        <form @submit.prevent="confirmModal()">
+          <h3 x-text="t('docs.editFn')"></h3>
+          <p class="muted sm" x-text="t('docs.editFnHint')"></p>
+          <label class="opt"><span x-text="t('search.filter')"></span><input class="input mono" x-model="modal.form.filter" spellcheck="false"></label>
+          <label class="opt"><span x-text="t('docs.function')"></span><textarea class="input mono code-input" rows="6" x-model="modal.form.fn" spellcheck="false"></textarea></label>
+          <label class="opt"><span x-text="t('docs.context')"></span><textarea class="input mono code-input" rows="3" x-model="modal.form.context" placeholder='{"suffix": "!"}' spellcheck="false"></textarea></label>
+          <div class="error-box sm" x-show="modal.error" x-text="modal.error"></div>
+          <div class="modal-actions">
+            <button type="button" class="btn" @click="closeModal()" x-text="t('common.cancel')"></button>
+            <button type="submit" class="btn primary" :disabled="modal.busy" x-text="t('docs.run')"></button>
+          </div>
+        </form>
+      </template>
+
+      <template x-if="modal.type === 'import'">
+        <form @submit.prevent="confirmModal()">
+          <h3 x-text="t('docs.importTitle', {uid: index})"></h3>
+          <div class="fingerprint"><div class="mono" x-text="modal.form.name"></div><div class="muted xs" x-text="fmtSize(modal.form.size) + ' · ' + modal.form.format.toUpperCase()"></div></div>
+          <div class="form-grid">
+            <label x-text="t('docs.format')"></label>
+            <div class="segmented"><template x-for="f in ['json', 'ndjson', 'csv']" :key="f"><button type="button" :class="{on: modal.form.format === f}" @click="modal.form.format = f" x-text="f.toUpperCase()"></button></template></div>
+            <label x-show="modal.form.format === 'csv'" x-text="t('docs.delimiter')"></label>
+            <input x-show="modal.form.format === 'csv'" class="input mono narrow" maxlength="1" x-model="modal.form.csvDelimiter" placeholder=",">
+            <label x-show="!pk">primaryKey</label>
+            <input x-show="!pk" class="input mono" x-model="modal.form.primaryKey" placeholder="id">
+            <label x-text="t('docs.chunk')"></label>
+            <div><input class="input mono narrow" type="number" min="1" max="90" x-model.number="modal.form.chunkMb"><div class="hint" x-text="t('docs.chunkHint')"></div></div>
+            <span></span>
+            <label class="check-row sm"><input type="checkbox" class="cb" x-model="modal.form.update"><span x-text="t('docs.updateMode')"></span></label>
+          </div>
+          <div class="error-box sm" x-show="modal.error" x-text="modal.error"></div>
+          <div class="modal-actions">
+            <button type="button" class="btn" @click="closeModal()" x-text="t('common.cancel')"></button>
+            <button type="submit" class="btn primary" :disabled="modal.busy" x-text="t('docs.import')"></button>
+          </div>
+        </form>
+      </template>
+
+      <template x-if="modal.type === 'export'">
+        <form @submit.prevent="confirmModal()">
+          <h3 x-text="t('docs.exportTitle', {uid: index})"></h3>
+          <div class="form-grid">
+            <label x-text="t('search.filter')"></label><input class="input mono" x-model="modal.form.filter" :placeholder="t('docs.allDocs')">
+            <label x-text="t('docs.fieldsPh')"></label><input class="input mono" x-model="modal.form.fields" :placeholder="t('docs.allFields')">
+            <label x-text="t('docs.format')"></label>
+            <div class="segmented"><template x-for="f in ['ndjson', 'json']" :key="f"><button type="button" :class="{on: modal.form.format === f}" @click="modal.form.format = f" x-text="f.toUpperCase()"></button></template></div>
+          </div>
+          <div class="error-box sm" x-show="modal.error" x-text="modal.error"></div>
+          <div class="modal-actions">
+            <button type="button" class="btn" @click="closeModal()" x-text="t('common.cancel')"></button>
+            <button type="submit" class="btn primary" :disabled="modal.busy" x-text="t('docs.export')"></button>
+          </div>
+        </form>
+      </template>
+
+      <!-- Settings changes -->
+      <template x-if="modal.type === 'settingsSave'">
+        <div>
+          <h3 x-text="t('set.reviewTitle', {uid: index})"></h3>
+          <p class="muted sm" x-text="t('set.reviewHint')"></p>
+          <div class="diff-list">
+            <template x-for="d in modal.items" :key="d.k">
+              <div class="diff">
+                <div class="mono strong" x-text="d.k"></div>
+                <div class="diff-cols"><div><div class="muted xs" x-text="t('set.before')"></div><pre class="code" x-html="highlight(d.before, 'json')"></pre></div>
+                  <div><div class="muted xs" x-text="t('set.after')"></div><pre class="code" x-html="highlight(d.after, 'json')"></pre></div></div>
+              </div>
+            </template>
+          </div>
+          <div class="error-box sm" x-show="modal.error" x-text="modal.error"></div>
+          <div class="modal-actions">
+            <button class="btn" @click="closeModal()" x-text="t('common.cancel')"></button>
+            <button class="btn primary" @click="confirmModal()" :disabled="modal.busy" x-text="t('set.apply')"></button>
+          </div>
+        </div>
+      </template>
+
+      <!-- API keys -->
+      <template x-if="modal.type === 'key'">
+        <form @submit.prevent="confirmModal()">
+          <h3 x-text="modal.form.edit ? t('keys.edit') : t('keys.create')"></h3>
+          <p class="muted sm" x-show="modal.form.edit" x-text="t('keys.editHint')"></p>
+          <div class="form-grid">
+            <label x-text="t('keys.name')"></label><input class="input" x-model="modal.form.name" x-init="$nextTick(() => $el.focus())">
+            <label x-text="t('keys.description')"></label><input class="input" x-model="modal.form.description">
+            <template x-if="!modal.form.edit">
+              <label class="req" x-text="t('keys.actions')"></label>
+            </template>
+            <template x-if="!modal.form.edit">
+              <div class="action-grid"><template x-for="a in keyActions" :key="a"><label class="check-row xs"><input type="checkbox" class="cb" :checked="modal.form.actions.includes(a)" @change="toggleAction(a)"><span class="mono" x-text="a"></span></label></template></div>
+            </template>
+            <template x-if="!modal.form.edit"><label x-text="t('keys.indexes')"></label></template>
+            <template x-if="!modal.form.edit"><div><input class="input mono" x-model="modal.form.indexes" placeholder="*"><div class="hint" x-text="t('keys.indexesHint')"></div></div></template>
+            <template x-if="!modal.form.edit"><label x-text="t('keys.expires')"></label></template>
+            <template x-if="!modal.form.edit"><div><input class="input narrow-dt" type="datetime-local" x-model="modal.form.expiresAt"><div class="hint" x-text="t('keys.expiresHint')"></div></div></template>
+            <template x-if="!modal.form.edit"><label>uid</label></template>
+            <template x-if="!modal.form.edit"><div><input class="input mono" x-model="modal.form.uid" :placeholder="t('keys.uidPh')"></div></template>
+          </div>
+          <div class="error-box sm" x-show="modal.error" x-text="modal.error"></div>
+          <div class="modal-actions">
+            <button type="button" class="btn" @click="closeModal()" x-text="t('common.cancel')"></button>
+            <button type="submit" class="btn primary" :disabled="modal.busy" x-text="modal.form.edit ? t('common.save') : t('keys.create')"></button>
+          </div>
+        </form>
+      </template>
+
+      <template x-if="modal.type === 'token'">
+        <form @submit.prevent="confirmModal()">
+          <h3 x-text="t('keys.token')"></h3>
+          <p class="muted sm" x-text="t('keys.tokenHint')"></p>
+          <div class="form-grid">
+            <label class="req" x-text="t('keys.signWith')"></label>
+            <select class="input" x-model="modal.form.uid"><option value=""></option><template x-for="k in searchKeys" :key="k.uid"><option :value="k.uid" x-text="(k.name || k.uid) + ' · ' + maskKey(k.key)"></option></template></select>
+            <label>searchRules</label><textarea class="input mono code-input" rows="5" x-model="modal.form.rules" spellcheck="false"></textarea>
+            <label x-text="t('keys.expires')"></label><input class="input narrow-dt" type="datetime-local" x-model="modal.form.expires">
+          </div>
+          <template x-if="modal.form.token">
+            <div class="token-out"><textarea class="input mono link-out" readonly x-text="modal.form.token"></textarea>
+              <button type="button" class="btn sm" @click="copy(modal.form.token)"><span x-html="icon('copy', 13)"></span><span x-text="t('common.copy')"></span></button></div>
+          </template>
+          <div class="error-box sm" x-show="modal.error" x-text="modal.error"></div>
+          <div class="modal-actions">
+            <button type="button" class="btn" @click="closeModal()" x-text="t('common.close')"></button>
+            <button type="submit" class="btn primary" :disabled="!modal.form.uid" x-text="t('keys.generate')"></button>
+          </div>
+        </form>
+      </template>
+
+      <!-- Operations -->
+      <template x-if="modal.type === 'webhook'">
+        <form @submit.prevent="confirmModal()">
+          <h3 x-text="modal.key ? t('ops.webhookEdit') : t('ops.webhookAdd')"></h3>
+          <div class="form-grid">
+            <label class="req">URL</label><input class="input mono" x-model="modal.form.url" placeholder="https://example.com/hook" x-init="$nextTick(() => $el.focus())">
+            <label x-text="t('ops.headers')"></label><textarea class="input mono code-input" rows="5" x-model="modal.form.headers" spellcheck="false"></textarea>
+          </div>
+          <div class="error-box sm" x-show="modal.error" x-text="modal.error"></div>
+          <div class="modal-actions">
+            <button type="button" class="btn" @click="closeModal()" x-text="t('common.cancel')"></button>
+            <button type="submit" class="btn primary" :disabled="modal.busy || !modal.form.url.trim()" x-text="t('common.save')"></button>
+          </div>
+        </form>
+      </template>
+
+      <template x-if="modal.type === 'remote'">
+        <form @submit.prevent="confirmModal()" autocomplete="off">
+          <h3 x-text="t('ops.remote')"></h3>
+          <p class="muted sm" x-text="t('ops.remoteHint')"></p>
+          <div class="form-grid">
+            <label class="req" x-text="t('ops.remoteUrl')"></label><input class="input mono" x-model="modal.form.url" placeholder="http://10.0.0.8:7700" x-init="$nextTick(() => $el.focus())">
+            <label>API Key</label><input class="input mono" type="password" x-model="modal.form.apiKey" autocomplete="new-password">
+            <label x-text="t('keys.indexes')"></label><div><input class="input mono" x-model="modal.form.indexes" placeholder="*"><div class="hint" x-text="t('ops.remoteIndexesHint')"></div></div>
+            <label x-text="t('search.filter')"></label><input class="input mono" x-model="modal.form.filter">
+            <label x-text="t('ops.payloadSize')"></label><input class="input mono narrow" x-model="modal.form.payloadSize" placeholder="50 MiB">
+          </div>
+          <div class="error-box sm" x-show="modal.error" x-text="modal.error"></div>
+          <div class="modal-actions">
+            <button type="button" class="btn" @click="closeModal()" x-text="t('common.cancel')"></button>
+            <button type="submit" class="btn primary" :disabled="modal.busy || !modal.form.url.trim()" x-text="t('ops.remoteBtn')"></button>
+          </div>
+        </form>
+      </template>
+
+      <template x-if="modal.type === 'op'">
+        <div>
+          <h3 x-text="modal.title"></h3>
+          <div class="bar wide"><div class="fill" :class="{done: modal.op?.finished && !modal.op?.error, error: modal.op?.error}" :style="`width:${opPct}%`"></div></div>
+          <p class="muted sm" x-text="opText"></p>
+          <p class="muted sm" x-show="modal.op?.finished && modal.op?.tasks?.length" x-text="t('op.tasksNote')"></p>
+          <div class="error-box sm" x-show="modal.op?.error" x-text="modal.op?.error"></div>
+        </div>
+      </template>
+
+      <template x-if="modal.type === 'hostKey'">
+        <div>
+          <h3 class="warn-title"><span x-html="icon('key', 18)"></span><span x-text="t('hk.title')"></span></h3>
+          <p x-text="t('hk.body', {host: modal.hostKey.host})"></p>
+          <div class="fingerprint"><div class="muted xs" x-text="modal.hostKey.keyType"></div><div class="mono" x-text="modal.hostKey.fingerprint"></div></div>
+          <p class="muted sm" x-text="t('hk.how')"></p>
+          <code class="path-chip">ssh-keygen -lf /etc/ssh/ssh_host_*_key.pub</code>
+        </div>
+      </template>
+
+      <!-- Connection editor -->
+      <template x-if="modal.type === 'conn'">
+        <form class="conn-form" @submit.prevent="confirmModal()" autocomplete="off">
+          <h3 x-text="modal.key ? t('conn.edit') : t('conn.new')"></h3>
+          <div class="form-grid">
+            <label for="cf-name" class="req" x-text="t('conn.name')"></label>
+            <input id="cf-name" class="input" :class="{invalid: bad('name')}" x-model="modal.form.name" :placeholder="t('conn.namePh')" x-init="$nextTick(() => $el.focus())">
+
+            <label for="cf-url" class="req" x-text="t('conn.url')"></label>
+            <div>
+              <input id="cf-url" class="input mono" :class="{invalid: bad('url')}" x-model="modal.form.url" @blur="fixUrl()" placeholder="http://127.0.0.1:7700" spellcheck="false">
+              <div class="hint" x-text="modal.form.useSsh ? t('conn.urlViaHint') : t('conn.urlHint')"></div>
+            </div>
+
+            <label for="cf-key" x-text="t('conn.apiKey')"></label>
+            <div>
+              <input id="cf-key" class="input mono" type="password" x-model="modal.form.apiKey" :placeholder="modal.form.hasApiKey && !modal.form.clearApiKey ? t('conn.keepSecret') : t('conn.apiKeyPh')" autocomplete="new-password" :disabled="modal.form.clearApiKey">
+              <label class="check-row sm" x-show="modal.form.hasApiKey"><input type="checkbox" class="cb" x-model="modal.form.clearApiKey"><span x-text="t('conn.clearApiKey')"></span></label>
+              <div class="hint" x-text="t('conn.apiKeyHint')"></div>
+            </div>
+
+            <span></span>
+            <label class="check-row"><input type="checkbox" class="cb" x-model="modal.form.readOnly"><span x-text="t('conn.readOnlyLabel')"></span></label>
+
+            <span x-show="modal.form.url.trim().startsWith('https')"></span>
+            <label class="check-row" x-show="modal.form.url.trim().startsWith('https')"><input type="checkbox" class="cb" x-model="modal.form.skipTlsVerify"><span x-text="t('conn.skipTls')"></span></label>
+
+            <span></span>
+            <label class="check-row"><input type="checkbox" class="cb" x-model="modal.form.useSsh" @change="modal.test = null"><span x-text="t('conn.useSsh')"></span></label>
+          </div>
+
+          <div class="form-grid ssh-box" x-show="modal.form.useSsh">
+            <label for="cf-sshhost" class="req" x-text="t('conn.sshHost')"></label>
+            <div class="row gap4">
+              <input id="cf-sshhost" class="input mono grow" :class="{invalid: bad('sshHost')}" x-model="modal.form.sshHost" placeholder="jump.example.com" spellcheck="false">
+              <input class="input mono port" x-model="modal.form.sshPort" :placeholder="t('conn.portDefault', {p: 22})" spellcheck="false" :aria-label="t('conn.port')" :title="t('conn.portHint', {p: 22})">
+            </div>
+
+            <label for="cf-sshuser" class="req" x-text="t('conn.sshUser')"></label>
+            <input id="cf-sshuser" class="input mono" :class="{invalid: bad('sshUser')}" x-model="modal.form.sshUser" placeholder="deploy" spellcheck="false">
+
+            <label x-text="t('conn.auth')"></label>
+            <div>
+              <div class="segmented auth-modes" role="radiogroup" :aria-label="t('conn.auth')">
+                <template x-for="m in ['agent', 'key', 'password']" :key="m">
+                  <button type="button" role="radio" :aria-checked="modal.form.authMode === m" :class="{on: modal.form.authMode === m}" @click="modal.form.authMode = m; modal.test = null" x-text="t('auth.' + m)"></button>
+                </template>
+              </div>
+              <div class="hint" x-text="t('authHint.' + modal.form.authMode)"></div>
+            </div>
+
+            <template x-if="modal.form.authMode === 'key'">
+              <label for="cf-keyfile" class="req" x-text="t('conn.keyFile')"></label>
+            </template>
+            <template x-if="modal.form.authMode === 'key'">
+              <input id="cf-keyfile" class="input mono" :class="{invalid: bad('sshKeyFile')}" x-model="modal.form.sshKeyFile" placeholder="~/.ssh/id_ed25519" spellcheck="false">
+            </template>
+
+            <template x-if="modal.form.authMode === 'key'">
+              <label for="cf-pp" x-text="t('conn.passphrase')"></label>
+            </template>
+            <template x-if="modal.form.authMode === 'key'">
+              <div>
+                <input id="cf-pp" class="input mono" type="password" x-model="modal.form.sshPassphrase" :placeholder="modal.form.hasPassphrase && !modal.form.clearPassphrase ? t('conn.keepSecret') : t('conn.passphrasePh')" autocomplete="new-password" :disabled="modal.form.clearPassphrase">
+                <label class="check-row sm" x-show="modal.form.hasPassphrase"><input type="checkbox" class="cb" x-model="modal.form.clearPassphrase"><span x-text="t('conn.clearSecret')"></span></label>
+              </div>
+            </template>
+
+            <template x-if="modal.form.authMode === 'password'">
+              <label for="cf-pw" class="req" x-text="t('conn.password')"></label>
+            </template>
+            <template x-if="modal.form.authMode === 'password'">
+              <input id="cf-pw" class="input mono" :class="{invalid: bad('sshPassword')}" type="password" x-model="modal.form.sshPassword" :placeholder="modal.form.hasPassword ? t('conn.keepSecret') : ''" autocomplete="new-password">
+            </template>
+          </div>
+          <div class="muted xs req-legend"><span class="req-mark">*</span><span x-text="t('conn.required')"></span></div>
+          <div class="error-box sm" x-show="connMissingText" x-text="connMissingText"></div>
+
+          <div class="test-result" x-show="modal.test" :class="modal.test?.ok ? 'ok' : (modal.test?.warn ? 'warn' : 'err')">
+            <span x-html="icon(modal.test?.ok ? 'check' : (modal.test?.warn ? 'key' : 'alert'), 15)"></span><span x-text="modal.test?.text"></span>
+          </div>
+          <template x-if="modal.test?.hostKey">
+            <div class="hk-inline">
+              <div class="muted sm" x-text="t('hk.body', {host: modal.test.hostKey.host})"></div>
+              <div class="fingerprint"><div class="muted xs" x-text="modal.test.hostKey.keyType"></div><div class="mono" x-text="modal.test.hostKey.fingerprint"></div></div>
+              <button type="button" class="btn sm" @click="trustTestKey()" x-text="t('hk.trust')"></button>
+            </div>
+          </template>
+          <div class="error-box sm" x-show="modal.error" x-text="modal.error"></div>
+          <div class="muted xs path-note ellipsis" x-text="t('conn.file', {path: configPath})" :title="configPath"></div>
+
+          <div class="modal-actions split">
+            <div class="row gap" x-show="modal.key">
+              <button type="button" class="btn ghost danger" @click="askDeleteConn(modal.key)"><span x-html="icon('trash', 14)"></span><span x-text="t('conn.delete')"></span></button>
+              <button type="button" class="btn ghost" @click="duplicateConn()"><span x-html="icon('copy', 14)"></span><span x-text="t('conn.duplicate')"></span></button>
+            </div>
+            <span class="grow"></span>
+            <button type="button" class="btn" @click="testConn()" :disabled="modal.testing">
+              <span class="spinner" x-show="modal.testing"></span><span x-text="modal.testing ? t('conn.testing') : t('conn.test')"></span>
+            </button>
+            <button type="button" class="btn" @click="closeModal()" x-text="t('common.cancel')"></button>
+            <button type="submit" class="btn primary" :disabled="modal.busy" x-text="t('conn.save')"></button>
+          </div>
+        </form>
+      </template>
+      <template x-if="modal.type === 'connDelete'">
+        <div>
+          <h3 class="danger-title"><span x-html="icon('alert', 18)"></span><span x-text="t('conn.deleteTitle')"></span></h3>
+          <p x-text="t('conn.deleteBody', {name: modal.key})"></p>
+        </div>
+      </template>
+
+      <!-- Shared buttons of the simple dialogs -->
+      <template x-if="['confirm', 'createIndex', 'renameIndex', 'swap', 'op', 'hostKey', 'connDelete'].includes(modal.type)">
+        <div>
+          <div class="error-box sm" x-show="modal.error" x-text="modal.error"></div>
+          <div class="modal-actions">
+            <template x-if="modal.type === 'op'">
+              <button class="btn" @click="modal.op?.finished ? closeModal() : cancelOp()" x-text="modal.op?.finished ? t('common.close') : t('con.cancel')"></button>
+            </template>
+            <template x-if="modal.type !== 'op'">
+              <button class="btn" @click="closeModal()" x-text="t('common.cancel')"></button>
+            </template>
+            <button class="btn" x-show="modal.type !== 'op'"
+                    :class="(modal.type === 'confirm' && modal.danger) || modal.type === 'connDelete' ? 'danger solid' : 'primary'"
+                    @click="confirmModal()" :disabled="modal.busy || (modal.type === 'confirm' && modal.key && modal.confirmText !== modal.key) || (modal.type === 'swap' && !modal.form?.other) || ((modal.type === 'createIndex' || modal.type === 'renameIndex') && !modal.form?.uid.trim())"
+                    x-text="{confirm: modal.ok, createIndex: t('idx.createSubmit'), renameIndex: t('common.save'), swap: t('idx.swap'), hostKey: t('hk.trust'), connDelete: t('conn.delete')}[modal.type] || t('common.ok')"></button>
+          </div>
+        </div>
+      </template>
+    </div>
+  </div>
+
+  <!-- ============ Toasts ============ -->
+  <div class="toasts" aria-live="polite">
+    <template x-for="m in toasts" :key="m.id">
+      <div class="toast" :class="m.kind" @click="toasts = toasts.filter(x => x.id !== m.id)" x-transition.opacity>
+        <span x-html="icon(m.kind === 'err' ? 'alert' : m.kind === 'ok' ? 'check' : 'info', 15)"></span><span x-text="m.text"></span>
+      </div>
+    </template>
+  </div>
+</div>
+</body>
+</html>
