@@ -464,6 +464,11 @@ function coreView() {
     },
     cancelOp() { if (this.modal.op) api.CancelOp(this.modal.op.id); },
 
+    // closeMenu closes the menu called name, if it is the open one. Clicking a
+    // menu's button is a click outside every other menu on the page: those must
+    // not close the menu that was just opened.
+    closeMenu(name) { if (this.menu === name) this.menu = ''; },
+
     // ---------- Layout ----------
     toggleSide() {
       this.sideCollapsed = !this.sideCollapsed;

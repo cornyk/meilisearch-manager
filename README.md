@@ -21,7 +21,7 @@ login: start the app, pick a server, get to work.
 
 - **Overview**: version, database size, indexes with their document counts,
   running and recent tasks, refreshed automatically.
-- **Indexes**: create, rename, change the primary key, swap (also as a rename),
+- **Indexes**: create, rename, change the primary key, swap,
   compact, delete.
 - **Documents**: page through them with a filter, sort and field list; open, edit,
   duplicate and delete them (one, a selection, by filter, or all); add JSON by hand;

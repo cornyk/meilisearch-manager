@@ -83,7 +83,7 @@ function indexViews() {
     },
     openSwap() {
       this.openModal('swap');
-      this.modal.form = { other: '', rename: false };
+      this.modal.form = { other: '' };
     },
     askDeleteIndex() {
       const uid = this.index;
@@ -138,7 +138,6 @@ function indexViews() {
       }
       if (m.type === 'swap') {
         const pair = { indexes: [this.index, f.other] };
-        if (f.rename) pair.rename = true;
         await this.enqueue('POST', '/swap-indexes', [pair], this.t('idx.swapTask', { a: this.index, b: f.other }), () => this.onShow(true));
         this.closeModal();
         return true;

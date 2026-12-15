@@ -258,7 +258,7 @@
                     <span class="badge busy" x-show="indexInfo?.indexing"><span class="spinner xs"></span><span x-text="t('idx.indexing')"></span></span></div>
                   <div class="page-head-meta muted sm" x-text="t('idx.meta', {pk: pk || '—', n: indexInfo?.docs != null ? fmtNum(indexInfo.docs) : '—'})"></div>
                   <span class="grow"></span>
-                  <div class="menu-wrap" @click.outside="menu = ''">
+                  <div class="menu-wrap" @click.outside="closeMenu('index')">
                     <button class="btn sm" @click="menu = menu === 'index' ? '' : 'index'"><span x-html="icon('more', 13)"></span><span x-text="t('idx.actions')"></span></button>
                     <div class="menu" x-show="menu === 'index'" x-transition.opacity.duration.100ms>
                       <button @click="menu = ''; openRenameIndex()" :disabled="readOnly"><span x-html="icon('pencil', 14)"></span><span x-text="t('idx.rename')"></span></button>
@@ -291,7 +291,7 @@
                       <button class="btn sm primary" @click="openDocEditor('add')" :disabled="readOnly"><span x-html="icon('plus', 13)"></span><span x-text="t('docs.add')"></span></button>
                       <button class="btn sm" @click="importDocs()" :disabled="readOnly"><span x-html="icon('upload', 13)"></span><span class="lbl" x-text="t('docs.import')"></span></button>
                       <button class="btn sm" @click="openExport()"><span x-html="icon('download', 13)"></span><span class="lbl" x-text="t('docs.export')"></span></button>
-                      <div class="menu-wrap" @click.outside="menu = ''">
+                      <div class="menu-wrap" @click.outside="closeMenu('docs')">
                         <button class="btn sm" @click="menu = menu === 'docs' ? '' : 'docs'"><span x-html="icon('more', 13)"></span></button>
                         <div class="menu" x-show="menu === 'docs'" x-transition.opacity.duration.100ms>
                           <button @click="menu = ''; openEditByFunction()" :disabled="readOnly || !features.editDocumentsByFunction" :title="features.editDocumentsByFunction ? '' : t('docs.needFeature', {f: 'editDocumentsByFunction'})"><span x-html="icon('code', 14)"></span><span x-text="t('docs.editFn')"></span></button>
@@ -819,6 +819,8 @@
             <div><input id="ix-pk" class="input mono" x-model="modal.form.primaryKey" placeholder="id" spellcheck="false" :disabled="modal.type === 'renameIndex' && (indexInfo?.docs || 0) > 0">
               <div class="hint" x-text="modal.type === 'renameIndex' && (indexInfo?.docs || 0) > 0 ? t('idx.pkLocked') : t('idx.pkHint')"></div></div>
           </div>
+          <!-- The visible button is outside this form: with two inputs, Enter needs a submit button inside. -->
+          <button type="submit" hidden :disabled="!modal.form.uid.trim()"></button>
         </form>
       </template>
 
@@ -828,7 +830,6 @@
           <p class="muted sm" x-text="t('idx.swapHint')"></p>
           <div class="field"><span x-text="t('idx.swapWith')"></span>
             <select class="input mono" x-model="modal.form.other"><option value=""></option><template x-for="x in indexes.filter(x => x.uid !== index)" :key="x.uid"><option :value="x.uid" x-text="x.uid"></option></template></select></div>
-          <label class="check-row sm" x-show="since('1.18')"><input type="checkbox" class="cb" x-model="modal.form.rename"><span x-text="t('idx.swapRename')"></span></label>
         </form>
       </template>
 

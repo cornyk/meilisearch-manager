@@ -75,3 +75,27 @@ func TestFrontendMessages(t *testing.T) {
 		t.Errorf("unknown UI message key %s", m)
 	}
 }
+
+// Several menus share one "menu" state. A click on one menu's button is a click
+// outside the others, so an outside click may only close its own menu
+// (closeMenu('name')), never whatever is open.
+func TestMenusCloseOnlyThemselves(t *testing.T) {
+	data, err := os.ReadFile(filepath.Join("..", "..", "frontend", "index.html"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	html := string(data)
+	outside := regexp.MustCompile(`@click\.outside="([^"]*)"`).FindAllStringSubmatch(html, -1)
+	if len(outside) == 0 {
+		t.Fatal("no menus found; is the parser broken?")
+	}
+	own := regexp.MustCompile(`^closeMenu\('(\w+)'\)$`)
+	for _, m := range outside {
+		name := own.FindStringSubmatch(m[1])
+		if name == nil {
+			t.Errorf("@click.outside=%q closes other menus too; use closeMenu('name')", m[1])
+		} else if !strings.Contains(html, "menu === '"+name[1]+"'") {
+			t.Errorf("closeMenu(%q): no menu has that name", name[1])
+		}
+	}
+}
