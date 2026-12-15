@@ -5,6 +5,7 @@ import (
 	"net"
 	"os/exec"
 	"path/filepath"
+	"reflect"
 	goruntime "runtime"
 	"sync"
 	"time"
@@ -38,6 +39,10 @@ type App struct {
 
 // server is an open connection to one configured Meilisearch.
 type server struct {
+	// Guarded by App.mu, see idle.go.
+	used time.Time // last use
+	busy int       // running operations
+
 	conn   config.Connection
 	tun    *tunnel.Tunnel // nil for direct connections
 	client *meili.Client
@@ -64,7 +69,10 @@ func NewApp() *App {
 	return &App{ctx: context.Background(), servers: map[string]*server{}, hostKeys: map[string]*tunnel.HostKeyError{}, ops: map[string]context.CancelFunc{}}
 }
 
-func (a *App) startup(ctx context.Context) { a.ctx, a.live = ctx, true }
+func (a *App) startup(ctx context.Context) {
+	a.ctx, a.live = ctx, true
+	go a.idleLoop(ctx, idleCheck)
+}
 
 func (a *App) shutdown(context.Context) {
 	a.mu.Lock()
@@ -99,22 +107,28 @@ type State struct {
 	Created     bool       `json:"created"`
 	Connections []ConnInfo `json:"connections"`
 	Error       string     `json:"error"`
+	Kept        []string   `json:"kept"` // connections that stayed open
 }
 
 // LoadConfig locates and (re)loads the config file, creating a template on
-// first start, and closes all open connections. Errors are returned in
-// State.Error so the UI can show them.
+// first start, and closes the open connections that were changed or removed.
+// Errors are returned in State.Error so the UI can show them.
 func (a *App) LoadConfig() State {
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	st := State{Connections: []ConnInfo{}}
+	st := State{Connections: []ConnInfo{}, Kept: []string{}}
 	// Drop the previous config first: a broken file must not leave stale
 	// connections usable behind an error message.
 	a.cfg = nil
-	for _, s := range a.servers {
-		s.close()
-	}
+	old := a.servers
 	a.servers = map[string]*server{}
+	defer func() {
+		for name, s := range old {
+			if a.servers[name] != s {
+				s.close()
+			}
+		}
+	}()
 
 	p, err := config.DefaultPath()
 	if err != nil {
@@ -139,6 +153,10 @@ func (a *App) LoadConfig() State {
 			info.Via = c.SSH.User + "@" + tunnel.Config{Host: c.SSH.Host, Port: c.SSH.Port}.Addr()
 		}
 		st.Connections = append(st.Connections, info)
+		if s := old[c.Name]; s != nil && reflect.DeepEqual(s.conn, c) {
+			a.servers[c.Name] = s
+			st.Kept = append(st.Kept, c.Name)
+		}
 	}
 	return st
 }
@@ -158,11 +176,7 @@ func (a *App) OpenConfig() error {
 	default:
 		cmd = exec.Command("xdg-open", p)
 	}
-	if err := cmd.Start(); err != nil {
-		return err
-	}
-	go cmd.Wait() // reap the child process
-	return nil
+	return startCommand(cmd)
 }
 
 func (a *App) path() (string, error) {
@@ -212,6 +226,9 @@ func (a *App) SaveConnection(oldName string, f config.Form) (State, error) {
 	if err != nil {
 		return State{}, err
 	}
+	if err := a.checkBusy(oldName); err != nil {
+		return State{}, err
+	}
 	if err := config.SaveConnection(p, oldName, f); err != nil {
 		return State{}, err
 	}
@@ -222,6 +239,9 @@ func (a *App) SaveConnection(oldName string, f config.Form) (State, error) {
 func (a *App) DeleteConnection(name string) (State, error) {
 	p, err := a.path()
 	if err != nil {
+		return State{}, err
+	}
+	if err := a.checkBusy(name); err != nil {
 		return State{}, err
 	}
 	if err := config.DeleteConnection(p, name); err != nil {
@@ -301,6 +321,7 @@ func (a *App) open(name string) (*server, error) {
 		return nil, i18n.Errorf("cfg.notloaded")
 	}
 	if s, ok := a.servers[name]; ok {
+		s.used = wallNow()
 		return s, nil
 	}
 	c, err := a.cfg.Find(name)
@@ -311,6 +332,7 @@ func (a *App) open(name string) (*server, error) {
 	if err != nil {
 		return nil, err
 	}
+	s.used = wallNow()
 	a.servers[name] = s
 	return s, nil
 }
@@ -356,17 +378,6 @@ func (a *App) TrustHostKey(name, fingerprint string) error {
 		return i18n.Errorf("ssh.keymismatch")
 	}
 	return a.knownHosts().TrustHostKey(hke)
-}
-
-// Disconnect closes the connections to name.
-func (a *App) Disconnect(name string) {
-	a.mu.Lock()
-	s := a.servers[name]
-	delete(a.servers, name)
-	a.mu.Unlock()
-	if s != nil {
-		s.close()
-	}
 }
 
 // testSlot keeps the host key shown by TestConnection.

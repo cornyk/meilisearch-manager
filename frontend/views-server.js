@@ -70,15 +70,17 @@ function serverViews() {
 
     // ---------- Overview ----------
     async loadOverview() {
+      const conn = this.conn;
       try {
         const [recent, running] = await Promise.all([
           this.call('GET', '/tasks?limit=10'),
           this.call('GET', '/tasks?statuses=enqueued,processing&limit=1'),
         ]);
+        if (conn !== this.conn) return;
         this.recentTasks = recent.results;
         this.runningTasks = running.total ?? running.results.length;
         this.overviewError = '';
-      } catch (e) { this.overviewError = errText(e); }
+      } catch (e) { if (conn === this.conn) this.overviewError = errText(e); }
     },
     taskIndex(tk) { return tk.indexUid || (tk.details?.swaps ? tk.details.swaps.map((s) => s.indexes.join('↔')).join(', ') : ''); },
     taskSummary(tk) {
@@ -150,23 +152,28 @@ function serverViews() {
       this.detail = { ...emptyDetail(), kind: this.tasks.mode === 'batches' && this.view === 'tasks' ? 'batch' : 'task', title: '#' + tk.uid, task: tk, raw: prettyText(rawOf(tk)) };
     },
     async openTask(uid) {
+      const still = this.stay();
       try {
         const tk = await this.call('GET', '/tasks/' + uid);
+        if (!still()) return;
         this.detail = { ...emptyDetail(), kind: 'task', title: '#' + uid, task: tk, raw: prettyText(rawOf(tk)) };
       } catch (e) { this.toast(errText(e), 'err'); }
     },
     async openBatch(uid) {
+      const still = this.stay();
       try {
         const b = await this.call('GET', '/batches/' + uid);
+        if (!still()) return;
         this.detail = { ...emptyDetail(), kind: 'batch', title: this.t('tasks.batch', { uid }), task: b, raw: prettyText(rawOf(b)) };
       } catch (e) { this.toast(errText(e), 'err'); }
     },
     async taskDocuments(uid) {
+      const d = this.detail; // an answer for a panel closed meanwhile goes nowhere
       try {
         const out = await api.ConsoleSend(this.conn, { method: 'GET', path: `/tasks/${uid}/documents`, body: '', contentType: '' });
         if (out.status >= 300) { this.toast(this.consoleError(out), 'err'); return; }
-        this.detail.raw = out.body;
-        this.detail.title = this.t('tasks.payload', { uid });
+        d.raw = out.body;
+        d.title = this.t('tasks.payload', { uid });
       } catch (e) { this.toast(errText(e), 'err'); }
     },
     cancelTasks(uids) {
@@ -265,26 +272,30 @@ function serverViews() {
       if (this.features.network !== false) this.loadNetwork();
     },
     async loadWebhooks() {
+      const o = this.ops;
       try {
         const r = await this.call('GET', '/webhooks');
-        this.ops.webhooks = r.results; this.ops.webhooksError = '';
-      } catch (e) { this.ops.webhooks = null; this.ops.webhooksError = errText(e); }
+        o.webhooks = r.results; o.webhooksError = '';
+      } catch (e) { o.webhooks = null; o.webhooksError = errText(e); }
     },
     async loadNetwork() {
-      try { this.ops.network = prettyText(rawOf(await this.call('GET', '/network'))); this.ops.networkError = ''; } catch (e) { this.ops.network = ''; this.ops.networkError = errText(e); }
+      const o = this.ops;
+      try { o.network = prettyText(rawOf(await this.call('GET', '/network'))); o.networkError = ''; } catch (e) { o.network = ''; o.networkError = errText(e); }
     },
     async loadMetrics() {
+      const o = this.ops;
       try {
         const out = await api.ConsoleSend(this.conn, { method: 'GET', path: '/metrics', body: '', contentType: '' });
         if (out.status >= 300) throw new Error(this.consoleError(out));
-        this.ops.metrics = out.body; this.ops.metricsError = '';
-      } catch (e) { this.ops.metricsError = errText(e); }
+        o.metrics = out.body; o.metricsError = '';
+      } catch (e) { o.metricsError = errText(e); }
     },
     async toggleFeature(name) {
       const on = !this.features[name];
+      const conn = this.conn;
       try {
         const r = await this.call('PATCH', '/experimental-features', { [name]: on });
-        this.features = r;
+        if (conn === this.conn) this.features = r;
         this.toast(this.t(on ? 'ops.featureOn' : 'ops.featureOff', { name }), 'ok');
       } catch (e) { this.toast(errText(e), 'err'); }
     },
@@ -418,7 +429,7 @@ function serverViews() {
     },
     copyConsoleCurl() { const c = this.con; this.copy(this.curlFor(c.method, c.path.trim(), this.conHasBody ? c.body : '', c.contentType)); },
     formatConsoleBody() {
-      try { this.con.body = toJSONText(parseJSON(this.con.body), 2); } catch (e) { this.toast(this.t('docs.badJson', { err: e.message }), 'err'); }
+      try { parseJSON(this.con.body); this.con.body = prettyText(this.con.body); } catch (e) { this.toast(this.t('docs.badJson', { err: e.message }), 'err'); }
     },
     get statusClass() { const s = this.con.resp?.status || 0; return s < 300 ? 'ok' : s < 500 ? 'warn' : 'err'; },
   };

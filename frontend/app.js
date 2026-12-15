@@ -28,7 +28,7 @@ const enc = encodeURIComponent;
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const emptyModal = () => ({
   type: '', value: '', key: '', items: [], error: '', busy: false, confirmText: '', title: '',
-  form: null, test: null, testing: false, checked: false, // editors
+  form: null, test: null, testing: false, checked: false, unsaved: 0, // editors
   hostKey: null, op: null, // host key prompt, long operations
 });
 // Pane widths the user dragged, in pixels; null keeps the default.
@@ -79,7 +79,7 @@ function coreView() {
     // Layout
     widths: loadWidths(), sideCollapsed: store.get('msm-side') === 'collapsed', drag: null, menu: '',
     // Modal, toasts
-    modal: emptyModal(),
+    modal: emptyModal(), endedOps: {},
     toasts: [], toastSeq: 0,
 
     icon, highlight, fmtNum, fmtSize, fmtDur, preview, prettyText, rawOf,
@@ -104,6 +104,7 @@ function coreView() {
       await api.ApplyLanguage(this.lang);
       window.runtime.EventsOn('op:progress', (p) => this.onOp(p, false));
       window.runtime.EventsOn('op:done', (p) => this.onOp(p, true));
+      window.runtime.EventsOn('conn:idle', (name) => this.onIdle(name));
       this.startTimer();
       await this.reloadConfig(false);
     },
@@ -147,17 +148,25 @@ function coreView() {
       await this.applyState(await api.LoadConfig());
       if (!this.configError && manual) this.toast(this.t('cfg.reloaded'), 'ok');
     },
-    // applyState shows a (re)loaded config; the backend closed all connections.
+    // applyState shows a (re)loaded config. Connections that did not change stay
+    // open (st.kept), and so does the page of the open one.
     async applyState(st) {
       this.configPath = st.configPath;
       this.configError = st.error;
       this.configCreated = st.created;
       this.connections = st.connections || [];
-      this.status = {};
+      const kept = st.kept || [];
+      this.status = Object.fromEntries(Object.entries(this.status).filter(([name]) => kept.includes(name)));
       const keep = this.connInfo;
+      if (keep && this.server && kept.includes(keep.name)) {
+        await this.refreshServer(true);
+        return;
+      }
+      this.connSeq++; // ignore a connection attempt still running
+      this.connecting = false;
       this.resetServer();
       if (keep) await this.selectConn(keep.name);
-      else if (this.connections.length === 1) await this.selectConn(this.connections[0].name);
+      else this.conn = '';
     },
     async openConfig() {
       try { await api.OpenConfig(); } catch (e) { this.toast(errText(e), 'err'); }
@@ -181,12 +190,12 @@ function coreView() {
         } catch (e) { this.toast(errText(e), 'err'); return; }
       }
       this.openModal('conn', name);
-      this.modal.form = form;
+      Object.assign(this.modal, { form, unsaved: this.unsavedOf(name) });
     },
     duplicateConn() {
       const m = this.modal;
       m.form = { ...m.form, name: this.t('conn.copyOf', { name: m.key }) };
-      m.key = ''; m.test = null; m.error = '';
+      m.key = ''; m.test = null; m.error = ''; m.unsaved = 0;
     },
     // Required fields of the connection form that are still empty (shown after
     // the first attempt to test or save).
@@ -245,7 +254,7 @@ function coreView() {
         await this.testConn();
       } catch (e) { this.modal.test = { ok: false, text: errText(e) }; }
     },
-    askDeleteConn(name) { this.openModal('connDelete', name); },
+    askDeleteConn(name) { this.openModal('connDelete', name); this.modal.unsaved = this.unsavedOf(name); },
 
     // ---------- Server ----------
     resetServer() {
@@ -261,6 +270,48 @@ function coreView() {
         this.resetServer();
       }
       await this.connect();
+    },
+    // unsavedOf counts the changed settings that closing connection name loses.
+    unsavedOf(name) { return name && this.conn === name ? this.unsavedSettings : 0; },
+    // leaveSettings runs go, which shows another index or connection. It asks
+    // first when changed settings would be lost.
+    leaveSettings(go) { this.confirmLoss(this.unsavedSettings, go); },
+    confirmLoss(n, go) {
+      if (!n) { go(); return; }
+      this.ask({ title: this.t('conn.unsavedTitle'), body: this.t('set.unsavedLeave', { uid: this.index, n }),
+        ok: this.t('set.discard'), run: () => { this.closeModal(); go(); } });
+    },
+    pickConn(name) { if (name === this.conn) this.selectConn(name); else this.leaveSettings(() => this.selectConn(name)); },
+    pickIndex(uid) { if (uid === this.index) this.go('index', uid); else this.leaveSettings(() => this.go('index', uid)); },
+    // disconnect closes a connection; the open one leaves the choice to the user.
+    // It asks first when changed settings would be lost.
+    async disconnect(name, sure = false) {
+      const n = this.unsavedOf(name);
+      if (!sure && n) {
+        this.ask({ title: this.t('conn.unsavedTitle'), body: this.t('conn.unsavedBody', { uid: this.index, n }),
+          ok: this.t('conn.disconnect'), run: () => this.disconnect(name, true) });
+        return;
+      }
+      try { await api.Disconnect(name); } catch (e) { this.toast(errText(e), 'err'); return; }
+      this.clearStatus(name);
+      if (this.conn === name) {
+        this.connSeq++; // ignore a connection attempt still running
+        this.connecting = false; this.hostKeyPending = false; this.conn = '';
+        this.resetServer();
+      }
+      this.toast(this.t('conn.disconnected', { name }), 'ok');
+    },
+    clearStatus(name) {
+      const { [name]: _, ...rest } = this.status;
+      this.status = rest;
+    },
+    // onIdle: the backend closed a connection that was not used for a while.
+    // The page stays as it is; the next request connects again.
+    onIdle(name) {
+      if (this.conn === name && !this.server) return; // never connected: keep the error shown
+      this.clearStatus(name);
+      if (this.conn !== name) return;
+      this.toast(this.t('conn.idleClosed', { name }), 'info');
     },
     async connect() {
       const name = this.conn;
@@ -301,6 +352,7 @@ function coreView() {
     // refreshServer reloads the global statistics and the index list.
     async refreshServer(quiet = false) {
       const name = this.conn;
+      if (!name) return;
       this.refreshing = true;
       try {
         const [stats, list] = await Promise.allSettled([this.call('GET', '/stats'), this.listIndexes()]);
@@ -333,13 +385,18 @@ function coreView() {
     },
     // Index rows with document counts from /stats (absent when the key may not read stats).
     get indexRows() {
-      const st = this.stats?.indexes || {};
       const f = this.indexFilter.trim().toLowerCase();
-      return this.indexes
-        .filter((x) => !f || x.uid.toLowerCase().includes(f))
-        .map((x) => ({ ...x, docs: st[x.uid]?.numberOfDocuments, indexing: !!st[x.uid]?.isIndexing }));
+      return this.indexes.filter((x) => !f || x.uid.toLowerCase().includes(f)).map((x) => this.withCounts(x));
     },
-    get indexInfo() { return this.indexRows.find((x) => x.uid === this.index) || this.indexes.find((x) => x.uid === this.index); },
+    withCounts(x) {
+      const st = this.stats?.indexes?.[x.uid];
+      return { ...x, docs: st?.numberOfDocuments, indexing: !!st?.isIndexing };
+    },
+    // The open index, also when the filter of the list hides it.
+    get indexInfo() {
+      const x = this.indexes.find((y) => y.uid === this.index);
+      return x && this.withCounts(x);
+    },
     get totalDocs() { return Object.values(this.stats?.indexes || {}).reduce((n, s) => n + (s.numberOfDocuments || 0), 0); },
     get serverChips() {
       const s = this.stats;
@@ -367,6 +424,12 @@ function coreView() {
     setTab(tab) { this.tab = tab; this.onShow?.(); },
 
     // ---------- API ----------
+    // stay returns a function telling whether the user is still on the same
+    // connection and index: an answer that comes later belongs to another page.
+    stay() {
+      const { conn, index } = this;
+      return () => conn === this.conn && index === this.index;
+    },
     // call sends one request and returns the parsed (lossless) answer.
     async call(method, path, body) {
       const text = body === undefined ? '' : typeof body === 'string' ? body : toJSONText(body);
@@ -376,8 +439,13 @@ function coreView() {
     // enqueue sends a request that creates a task and follows the task.
     // onDone(task) runs when it succeeded.
     async enqueue(method, path, body, label, onDone) {
+      const conn = this.conn;
       const r = await this.call(method, path, body);
       const uid = r?.taskUid ?? r?.uid;
+      if (conn !== this.conn) { // left meanwhile: task numbers belong to a server
+        if (uid != null) this.toast(this.t('task.enqueued', { label, uid }), 'info');
+        return r;
+      }
       if (uid == null) { onDone?.(r); return r; }
       this.trackTask(uid, label, onDone);
       return r;
@@ -430,17 +498,22 @@ function coreView() {
       if (!id) return; // the user cancelled the file dialog
       this.openModal('op');
       Object.assign(this.modal, { title, op: { id, done: 0, total: 0, docs: 0, finished: false, error: '', tasks: [] } });
+      const ended = this.endedOps[id];
+      if (ended) this.onOp(ended, true);
     },
     onOp(p, finished) {
       const op = this.modal.op;
       if (!op || op.id !== p.id) {
-        if (finished) this.opFinished(p);
+        if (!finished) return;
+        // A quick operation can end before its dialog opens (see startOp).
+        this.endedOps[p.id] = p;
+        this.opFinished(p);
         return;
       }
       Object.assign(op, { done: p.done ?? op.done, total: p.total || op.total, docs: p.docs ?? op.docs });
       if (finished) {
         Object.assign(op, { finished: true, error: p.error, canceled: p.canceled, tasks: p.tasks || [], path: p.path });
-        this.opFinished(p);
+        if (!this.endedOps[p.id]) this.opFinished(p);
       }
     },
     opFinished(p) {
@@ -476,10 +549,11 @@ function coreView() {
     },
     startDrag(which, ev) {
       const el = this.$refs[which];
-      if (!el) return;
+      if (!el || ev.button !== 0 || this.drag) return;
       const startX = ev.clientX, startW = el.getBoundingClientRect().width;
       this.drag = which;
       const move = (e) => {
+        if (!(e.buttons & 1)) return up(); // released outside the window
         const dx = e.clientX - startX;
         this.widths[which] = clampWidth(which, which === 'detail' ? startW - dx : startW + dx, el.parentElement);
       };
@@ -574,7 +648,8 @@ function coreView() {
             this.closeModal();
             if (m.key && m.key === this.conn) this.conn = name; // follow a rename
             await this.applyState(st);
-            if (this.connections.some((c) => c.name === name)) await this.selectConn(name);
+            // Open a new connection; editing another one does not leave this page.
+            if (!m.key) await this.selectConn(name);
             this.toast(this.t('conn.saved'), 'ok');
             break;
           }

@@ -150,6 +150,7 @@ var messages = map[string]msg{
 
 	// App layer
 	"app.readonly":      {ZhCN: "连接“%s”是只读模式，不能修改", ZhTW: "連線「%s」是唯讀模式，不能修改", En: "Connection \"%s\" is read-only"},
+	"app.connbusy":      {ZhCN: "这个连接上还有导入、导出等操作在运行，请等它结束或先取消", ZhTW: "這個連線上還有匯入、匯出等操作在執行，請等它結束或先取消", En: "An operation such as an import or export is still running on this connection; wait for it or cancel it first"},
 	"app.consolecancel": {ZhCN: "请求已取消", ZhTW: "請求已取消", En: "Request cancelled"},
 	"imp.badformat":     {ZhCN: "不支持的文件格式 %q（支持 JSON、NDJSON、CSV）", ZhTW: "不支援的檔案格式 %q（支援 JSON、NDJSON、CSV）", En: "Unsupported file format %q (JSON, NDJSON and CSV are supported)"},
 	"imp.badfile":       {ZhCN: "文件不是有效的 %s：已提交 %d 个文档后在这里出错：%v。已提交的部分会正常导入。", ZhTW: "檔案不是有效的 %s：已提交 %d 個文件後在這裡出錯：%v。已提交的部分會正常匯入。", En: "The file is not valid %s: after %d documents were sent, reading stopped at: %v. What was sent is imported."},

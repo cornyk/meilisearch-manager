@@ -52,7 +52,7 @@ type progressFunc func(done, total, docs int64)
 // the events from a.testEvents instead.
 func (a *App) emit(name string, data any) {
 	if a.live {
-		runtime.EventsEmit(a.ctx, name, data)
+		eventsEmit(a.ctx, name, data)
 	} else if a.testEvents != nil {
 		a.testEvents <- data
 	}
@@ -60,7 +60,8 @@ func (a *App) emit(name string, data any) {
 
 // startOp runs fn in the background and returns its ID. Progress events are
 // throttled.
-func (a *App) startOp(fn func(ctx context.Context, progress progressFunc, res *OpDone) error) string {
+func (a *App) startOp(s *server, fn func(ctx context.Context, progress progressFunc, res *OpDone) error) string {
+	release := a.hold(s)
 	ctx, cancel := context.WithCancel(a.ctx)
 	a.opsMu.Lock()
 	a.opSeq++
@@ -83,6 +84,7 @@ func (a *App) startOp(fn func(ctx context.Context, progress progressFunc, res *O
 		res := OpDone{ID: id, Tasks: []uint64{}}
 		err := fn(ctx, progress, &res)
 		cancel()
+		release()
 		a.opsMu.Lock()
 		delete(a.ops, id)
 		a.opsMu.Unlock()
@@ -121,7 +123,7 @@ type ImportOptions struct {
 // PickImportFile asks for a document file and returns its path and format
 // ("" when cancelled).
 func (a *App) PickImportFile() (map[string]any, error) {
-	p, err := runtime.OpenFileDialog(a.ctx, runtime.OpenDialogOptions{
+	p, err := openFileDialog(a.ctx, runtime.OpenDialogOptions{
 		Title: i18n.T("dlg.import"),
 		Filters: []runtime.FileFilter{
 			{DisplayName: "JSON / NDJSON / CSV", Pattern: "*.json;*.ndjson;*.jsonl;*.csv;*.tsv"},
@@ -198,7 +200,7 @@ func (a *App) ImportDocuments(name, index string, o ImportOptions) (string, erro
 		f.Close()
 		return "", err
 	}
-	return a.startOp(func(ctx context.Context, progress progressFunc, res *OpDone) error {
+	return a.startOp(s, func(ctx context.Context, progress progressFunc, res *OpDone) error {
 		defer f.Close()
 		cr := &countingReader{r: f}
 		total := fi.Size()
@@ -272,10 +274,11 @@ func (a *App) ExportDocuments(name, index string, o ExportOptions) (string, erro
 	if err != nil {
 		return "", err
 	}
+	defer a.hold(s)() // the file dialog may stay open for long
 	if o.Format != meili.FormatNDJSON {
 		o.Format = meili.FormatJSON
 	}
-	p, err := runtime.SaveFileDialog(a.ctx, runtime.SaveDialogOptions{
+	p, err := saveFileDialog(a.ctx, runtime.SaveDialogOptions{
 		Title: i18n.T("dlg.export"), DefaultFilename: index + "." + o.Format,
 	})
 	if err != nil || p == "" {
@@ -285,7 +288,7 @@ func (a *App) ExportDocuments(name, index string, o ExportOptions) (string, erro
 }
 
 func (a *App) exportTo(s *server, index string, o ExportOptions, p string) string {
-	return a.startOp(func(ctx context.Context, progress progressFunc, res *OpDone) error {
+	return a.startOp(s, func(ctx context.Context, progress progressFunc, res *OpDone) error {
 		res.Path = p
 		tmp, err := os.CreateTemp(filepath.Dir(p), ".export-*")
 		if err != nil {

@@ -628,3 +628,72 @@ func TestIntegrationUIRoutesMore(t *testing.T) {
 		})
 	}
 }
+
+// A connection not used for idleAfter is closed, unless an operation runs on
+// it, and the next request opens it again.
+func TestIdleAndDisconnect(t *testing.T) {
+	english(t)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.Write([]byte(`{}`)) }))
+	defer srv.Close()
+	a := newApp(t, fmt.Sprintf("connections:\n  - {name: m, url: %q}\n", srv.URL))
+	open := func() *server {
+		a.mu.Lock()
+		defer a.mu.Unlock()
+		return a.servers["m"]
+	}
+	s, err := a.srv("m")
+	if err != nil {
+		t.Fatal(err)
+	}
+	start := time.Now()
+	a.closeIdle(start.Add(idleAfter - time.Minute))
+	if open() != s {
+		t.Fatal("closed too early")
+	}
+	release := a.hold(s)
+	a.closeIdle(start.Add(2 * idleAfter))
+	if err := a.Disconnect("m"); err == nil || open() != s {
+		t.Fatalf("closed during an operation: %v", err)
+	}
+	release()
+	a.closeIdle(start.Add(2 * idleAfter))
+	if open() != nil {
+		t.Fatal("an idle connection must be closed")
+	}
+	if _, err := a.Call("m", "GET", "/stats", ""); err != nil || open() == nil {
+		t.Fatalf("the next request must open it again: %v", err)
+	}
+	if err := a.Disconnect("m"); err != nil || open() != nil {
+		t.Fatalf("Disconnect: %v", err)
+	}
+	if err := a.Disconnect("m"); err != nil {
+		t.Fatalf("Disconnect twice: %v", err)
+	}
+}
+
+// Editing one connection must not close the others, nor break an operation.
+func TestReloadKeepsOthers(t *testing.T) {
+	english(t)
+	a := newApp(t, "connections:\n  - {name: m, url: \"http://127.0.0.1:1\"}\n  - {name: n, url: \"http://127.0.0.1:2\"}\n")
+	s, err := a.srv("m")
+	if err != nil {
+		t.Fatal(err)
+	}
+	st, err := a.DeleteConnection("n")
+	if err != nil || len(st.Kept) != 1 || st.Kept[0] != "m" {
+		t.Fatalf("another connection was closed: %v, %v", st.Kept, err)
+	}
+	release := a.hold(s)
+	if _, err := a.DeleteConnection("m"); err == nil {
+		t.Fatal("deleted while an operation runs")
+	}
+	release()
+	f, err := a.GetConnection("m")
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.ReadOnly = true
+	if st, err = a.SaveConnection("m", *f); err != nil || len(st.Kept) != 0 {
+		t.Fatalf("a changed connection must be closed: %v, %v", st.Kept, err)
+	}
+}

@@ -53,6 +53,8 @@ login: start the app, pick a server, get to work.
   are sent, in the interface, the console and the backend.
 - **Adjustable layout**: drag the edges of the connection list, the navigation column
   and the side panel (double-click an edge to reset it), or hide the connection list.
+- **Connections close when you are done**: with the disconnect button, or by themselves
+  after 30 minutes without use.
 - **Light, dark or system theme**, and **English, Simplified Chinese and Traditional Chinese**.
 - Native builds for **macOS (Intel and Apple silicon), Windows and Linux**, around 10–20 MB.
 
@@ -206,7 +208,7 @@ them to a release for every `v*` tag.
 ## Development
 
 ```sh
-scripts/test.sh                 # unit + integration tests (Meilisearch 1.57, 1.20, 1.60 and an SSH server in Docker)
+scripts/test.sh                 # all tests: unit, integration, UI (Meilisearch 1.57, 1.20, 1.60 and an SSH server in Docker)
 scripts/dev.sh go test ./...    # unit tests only
 scripts/build.sh linux && scripts/gui-smoke.sh /tmp/shots   # screenshot the real app on Xvfb
 ```

@@ -28,6 +28,7 @@
 - **SSH 跳板机**：用 SSH agent、私钥文件或密码登录，三选一。第一次连接时显示主机指纹，确认后才连接。
 - **只读连接**：适合生产环境。只会发送查询类请求（GET 和搜索），界面、请求面板和后端都会拦截修改操作。
 - **可调整布局**：拖动连接栏、导航栏和侧边面板的边缘调整宽度（双击恢复默认），连接栏可以收起。
+- **断开连接**：可以手动断开；空闲 30 分钟后也会自动断开，下次操作时自动重连。
 - **浅色、深色或跟随系统主题**；**简体中文、繁体中文和英文**。
 - 原生程序，支持 **macOS（Intel 和 Apple 芯片）、Windows 和 Linux**，大小约 10–20 MB。
 
@@ -154,7 +155,7 @@ scripts/build.sh                            # 构建安装包到 dist/
 ## 开发
 
 ```sh
-scripts/test.sh                 # 单元测试 + 集成测试（Docker 中的 Meilisearch 1.57、1.20、1.60 和 SSH 服务器）
+scripts/test.sh                 # 全部测试：单元、集成、界面（Docker 中的 Meilisearch 1.57、1.20、1.60 和 SSH 服务器）
 scripts/dev.sh go test ./...    # 只运行单元测试
 scripts/build.sh linux && scripts/gui-smoke.sh /tmp/shots   # 在 Xvfb 上运行真实程序并截图
 ```

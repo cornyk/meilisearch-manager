@@ -39,7 +39,7 @@
     <div class="side-list">
       <template x-for="c in connections" :key="c.name">
         <div class="conn-row" :class="{active: conn === c.name}">
-          <button class="side-item conn-item" @click="selectConn(c.name)" :title="c.url + (c.via ? '\n' + t('conn.via', {via: c.via}) : '')">
+          <button class="side-item conn-item" @click="pickConn(c.name)" :title="c.url + (c.via ? '\n' + t('conn.via', {via: c.via}) : '')">
             <span class="side-ic" :class="{ok: status[c.name] === 'ok', bad: status[c.name] === 'error'}" x-html="icon('server', 16)"></span>
             <span class="conn-text">
               <span class="conn-name ellipsis" x-text="c.name"></span>
@@ -50,6 +50,7 @@
               <span class="type-tag ro" x-show="c.readOnly" :title="t('conn.readOnly')" x-html="icon('lock', 11)"></span>
             </span>
           </button>
+          <button class="conn-edit conn-off" x-show="conn === c.name || status[c.name] === 'ok'" @click.stop="disconnect(c.name)" :title="t('conn.disconnect')" x-html="icon('power', 14)"></button>
           <button class="conn-edit" @click.stop="openConnEditor(c.name)" :title="t('conn.edit')" x-html="icon('pencil', 14)"></button>
         </div>
       </template>
@@ -156,6 +157,7 @@
             </select>
           </label>
           <button class="btn icon-only" @click="refreshAll()" :title="t('tb.refresh') + ' (F5)'" :class="{spinning: refreshing}"><span x-html="icon('refresh')"></span></button>
+          <button class="btn icon-only" @click="disconnect(conn)" :title="t('conn.disconnect')"><span x-html="icon('power')"></span></button>
         </header>
         <div class="note-warn sm key-note" x-show="server.keyError" x-text="t('srv.keyLimited', {err: server.keyError})"></div>
         <div class="error-box sm key-note" x-show="server.healthError" x-text="t('srv.unhealthy', {err: server.healthError})"></div>
@@ -179,7 +181,7 @@
             </label>
             <div class="item-list">
               <template x-for="x in indexRows" :key="x.uid">
-                <button class="item-row" :class="{active: view === 'index' && index === x.uid}" @click="go('index', x.uid)" :title="x.uid + (x.primaryKey ? '\nprimaryKey: ' + x.primaryKey : '')">
+                <button class="item-row" :class="{active: view === 'index' && index === x.uid}" @click="pickIndex(x.uid)" :title="x.uid + (x.primaryKey ? '\nprimaryKey: ' + x.primaryKey : '')">
                   <span class="item-name"><span class="ellipsis" x-text="x.uid"></span><span class="spinner xs" x-show="x.indexing" :title="t('idx.indexing')"></span></span>
                   <span class="item-counts"><span class="cnt" x-show="x.docs != null" x-text="fmtNum(x.docs)"></span></span>
                 </button>
@@ -218,7 +220,7 @@
                     <thead><tr><th x-text="t('idx.uid')"></th><th>primaryKey</th><th class="col-num w100" x-text="t('srv.documents')"></th><th class="w160" x-text="t('idx.updated')"></th></tr></thead>
                     <tbody>
                       <template x-for="x in indexRows" :key="x.uid">
-                        <tr class="link" @click="go('index', x.uid)">
+                        <tr class="link" @click="pickIndex(x.uid)">
                           <td class="mono ellipsis"><span x-text="x.uid"></span> <span class="spinner xs" x-show="x.indexing"></span></td>
                           <td class="mono muted ellipsis" x-text="x.primaryKey || '—'"></td>
                           <td class="col-num" x-text="x.docs != null ? fmtNum(x.docs) : '—'"></td>
@@ -346,7 +348,7 @@
 
                 <!-- Search -->
                 <template x-if="tab === 'search'">
-                  <div class="tab-body search-tab" x-init="loadEmbedders()">
+                  <div class="tab-body search-tab">
                     <form class="search-form" @submit.prevent="search.offset = 0; runSearch()">
                       <div class="row gap4">
                         <label class="search grow big"><span x-html="icon('search', 16)"></span><input type="search" x-model="search.q" @input="searchSoon()" :placeholder="t('search.ph')" x-init="$nextTick(() => $el.focus())"></label>
@@ -425,9 +427,9 @@
                     <div class="state-bar">
                       <span class="muted sm" x-text="t('set.hint')"></span>
                       <span class="grow"></span>
-                      <button class="btn sm ghost" @click="sets.whole ? (sets.whole = false) : openWholeSettings()" :disabled="!sets.orig"><span x-html="icon('code', 13)"></span><span x-text="sets.whole ? t('set.perSetting') : t('set.whole')"></span></button>
+                      <button class="btn sm ghost" @click="toggleWhole()" :disabled="!sets.orig"><span x-html="icon('code', 13)"></span><span x-text="sets.whole ? t('set.perSetting') : t('set.whole')"></span></button>
                       <button class="btn sm ghost danger" @click="askResetAllSettings()" :disabled="readOnly || !sets.orig" x-text="t('set.resetAll')"></button>
-                      <button class="btn sm" @click="loadSettings()" :disabled="sets.loading"><span x-html="icon('refresh', 13)"></span><span x-text="t('set.reload')"></span></button>
+                      <button class="btn sm" @click="reloadSettings()" :disabled="sets.loading"><span x-html="icon('refresh', 13)"></span><span x-text="t('set.reload')"></span></button>
                       <button class="btn sm primary" @click="reviewSettings()" :disabled="readOnly || !changedSettings.length" x-text="t('set.save', {n: changedSettings.length})"></button>
                     </div>
                     <div class="error-box" x-show="sets.error" x-text="sets.error"></div>
@@ -843,7 +845,7 @@
             <label class="check-row sm" x-show="modal.form.mode !== 'edit'"><input type="checkbox" class="cb" x-model="modal.form.update"><span x-text="t('docs.updateMode')"></span></label>
             <label class="opt-inline" x-show="!pk && modal.form.mode !== 'edit'"><span class="muted sm">primaryKey</span><input class="input mono narrow" x-model="modal.form.primaryKey" placeholder="id"></label>
             <span class="grow"></span>
-            <button type="button" class="btn ghost sm" @click="try { modal.form.text = toJSONText(parseJSON(modal.form.text), 2); modal.error = '' } catch (e) { modal.error = t('docs.badJson', {err: e.message}) }" x-text="t('con.format')"></button>
+            <button type="button" class="btn ghost sm" @click="formatDoc()" x-text="t('con.format')"></button>
           </div>
           <div class="error-box sm" x-show="modal.error" x-text="modal.error"></div>
           <div class="modal-actions">
@@ -1113,6 +1115,7 @@
             </template>
           </div>
           <div class="muted xs req-legend"><span class="req-mark">*</span><span x-text="t('conn.required')"></span></div>
+          <div class="note-warn sm" x-show="modal.unsaved" x-text="t('conn.unsavedNote', {uid: index, n: modal.unsaved})"></div>
           <div class="error-box sm" x-show="connMissingText" x-text="connMissingText"></div>
 
           <div class="test-result" x-show="modal.test" :class="modal.test?.ok ? 'ok' : (modal.test?.warn ? 'warn' : 'err')">
@@ -1146,6 +1149,7 @@
         <div>
           <h3 class="danger-title"><span x-html="icon('alert', 18)"></span><span x-text="t('conn.deleteTitle')"></span></h3>
           <p x-text="t('conn.deleteBody', {name: modal.key})"></p>
+          <p x-show="modal.unsaved" x-text="t('conn.unsavedNote', {uid: index, n: modal.unsaved})"></p>
         </div>
       </template>
 

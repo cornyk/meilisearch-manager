@@ -42,7 +42,7 @@ function emptySearch() {
     result: null, error: '', loading: false, seq: 0, showRequest: false, facetQ: {}, facetHits: {}, similarOf: '' };
 }
 function emptySettings() {
-  return { orig: null, drafts: {}, key: '', loading: false, error: '', whole: false, wholeText: '', wholeError: '' };
+  return { orig: null, drafts: {}, key: '', loading: false, error: '', whole: false, wholeText: '', wholeStart: '', wholeError: '' };
 }
 function emptyDetail() {
   return { kind: '', title: '', doc: null, task: null, raw: '', loading: false, error: '' };
@@ -65,7 +65,9 @@ function indexViews() {
       if (!this.index) return;
       if (this.tab === 'documents' && (force || !this.docs.loaded)) this.loadDocs();
       if (this.tab === 'search' && (force || !this.search.result)) this.runSearch();
-      if (this.tab === 'settings' && (force || !this.sets.orig)) this.loadSettings();
+      if (this.tab === 'search' && (force || !this.embeddersSeen)) this.loadEmbedders();
+      // Refreshing keeps settings that are being edited.
+      if (this.tab === 'settings' && ((force && !this.unsavedSettings) || !this.sets.orig)) this.loadSettings({}); // {}: nor those changed meanwhile
       if (this.tab === 'stats') this.loadIndexStats();
     },
     get ipath() { return '/indexes/' + enc(this.index); },
@@ -117,7 +119,8 @@ function indexViews() {
         if (f.primaryKey.trim()) body.primaryKey = f.primaryKey.trim();
         await this.enqueue('POST', '/indexes', body, this.t('idx.createTask', { uid: body.uid }), async () => {
           await this.refreshServer(true);
-          this.go('index', body.uid);
+          // Show it, unless settings are being edited on another index.
+          if (!this.unsavedSettings) this.go('index', body.uid);
         });
         this.closeModal();
         return true;
@@ -131,7 +134,9 @@ function indexViews() {
         const old = this.index;
         await this.enqueue('PATCH', '/indexes/' + enc(old), body, this.t('idx.updateTask', { uid: old }), async () => {
           await this.refreshServer(true);
-          if (body.uid && this.index === old) this.go('index', body.uid);
+          if (!body.uid || this.index !== old) return;
+          if (this.unsavedSettings) this.index = body.uid; // keep the settings being edited
+          else this.go('index', body.uid);
         });
         this.closeModal();
         return true;
@@ -212,15 +217,15 @@ function indexViews() {
       if (extras.length) this.reloadDoc();
     },
     async reloadDoc() {
-      const id = this.docId(this.detail.doc);
+      // Keep the panel, not the ID: another page may be shown when the answer comes.
+      const d = this.detail;
+      const id = this.docId(d.doc);
       if (!id) return;
-      this.detail.loading = true; this.detail.error = '';
+      d.loading = true; d.error = '';
       try {
         const doc = await this.call('GET', this.ipath + '/documents/' + enc(id));
-        if (this.detail.kind === 'doc' && this.docId(this.detail.doc) === id) {
-          this.detail.doc = doc; this.detail.raw = prettyText(rawOf(doc));
-        }
-      } catch (e) { this.detail.error = errText(e); } finally { this.detail.loading = false; }
+        d.doc = doc; d.raw = prettyText(rawOf(doc));
+      } catch (e) { d.error = errText(e); } finally { d.loading = false; }
     },
     closeDetail() { this.detail = emptyDetail(); },
     afterDocsChange() {
@@ -236,6 +241,7 @@ function indexViews() {
     // When displayedAttributes hides fields, an edit cannot see them, so it is
     // saved as a partial update (PUT) that keeps the hidden fields.
     async openDocEditor(mode, doc) {
+      const still = this.stay();
       let text = '', partial = false;
       if (mode === 'add') text = this.pk ? `{\n  "${this.pk}": ""\n}` : '{\n  "id": ""\n}';
       else {
@@ -249,6 +255,7 @@ function indexViews() {
           if (full === doc) { this.toast(errText(e), 'err'); return; }
           partial = true; // the key may not read settings: be safe
         }
+        if (!still()) return;
         if (mode === 'edit') text = prettyText(rawOf(full));
         else {
           const o = parseJSON(rawOf(full));
@@ -260,6 +267,10 @@ function indexViews() {
       this.modal.form = { mode, text, update: false, primaryKey: '', partial: mode === 'edit' && partial };
     },
 
+    formatDoc() {
+      const m = this.modal;
+      try { parseJSON(m.form.text); m.form.text = prettyText(m.form.text); m.error = ''; } catch (e) { m.error = this.t('docs.badJson', { err: e.message }); }
+    },
     async submitDocModal(m) {
       const f = m.form;
       let v;
@@ -283,7 +294,7 @@ function indexViews() {
         title: this.t('docs.deleteTitle', { n: ids.length }), body: this.t('docs.deleteBody'), items: ids, ok: this.t('docs.delete'),
         run: async () => {
           const label = this.t('docs.deleteTask', { n: ids.length });
-          const done = () => { this.docs.selected = []; if (ids.includes(this.docId(this.detail.doc))) this.closeDetail(); this.afterDocsChange(); };
+          const done = () => { if (this.index !== uid) return; this.docs.selected = []; if (ids.includes(this.docId(this.detail.doc))) this.closeDetail(); this.afterDocsChange(); };
           if (ids.length === 1) await this.enqueue('DELETE', '/indexes/' + enc(uid) + '/documents/' + enc(ids[0]), undefined, label, done);
           else await this.enqueue('POST', '/indexes/' + enc(uid) + '/documents/delete-batch', this.idList(ids), label, done);
         },
@@ -300,8 +311,10 @@ function indexViews() {
     async askDeleteByFilter() {
       const filter = this.docs.filter.trim();
       if (!filter) { this.toast(this.t('docs.needFilter'), 'err'); return; }
+      const still = this.stay();
       let n = '?';
       try { n = fmtNum((await this.call('POST', this.ipath + '/documents/fetch', { filter, limit: 1 })).total); } catch (e) { this.toast(errText(e), 'err'); return; }
+      if (!still()) return; // the number belongs to another index
       const uid = this.index;
       this.ask({
         title: this.t('docs.deleteFilterTitle'), body: this.t('docs.deleteFilterBody', { n, filter }), ok: this.t('docs.delete'),
@@ -437,18 +450,21 @@ function indexViews() {
       this.runSearch();
     },
     async facetSearch(attr) {
-      const q = this.search.facetQ[attr] || '';
+      const s = this.search;
       try {
-        const body = { facetName: attr, facetQuery: q };
-        if (this.search.q) body.q = this.search.q;
-        if (this.search.filter.trim()) body.filter = this.search.filter.trim();
+        const body = { facetName: attr, facetQuery: s.facetQ[attr] || '' };
+        if (s.q) body.q = s.q;
+        if (s.filter.trim()) body.filter = s.filter.trim();
         const r = await this.call('POST', this.ipath + '/facet-search', body);
-        this.search.facetHits = { ...this.search.facetHits, [attr]: r.facetHits };
+        s.facetHits = { ...s.facetHits, [attr]: r.facetHits };
       } catch (e) { this.toast(errText(e), 'err'); }
     },
     get embedderNames() { return Object.keys(this.sets.orig?.embedders || this.embeddersSeen || {}); },
     async loadEmbedders() {
-      try { this.embeddersSeen = await this.call('GET', this.ipath + '/settings/embedders') || {}; } catch (e) { this.embeddersSeen = {}; }
+      const still = this.stay();
+      let seen = {};
+      try { seen = await this.call('GET', this.ipath + '/settings/embedders') || {}; } catch (e) { /* the key may not read settings */ }
+      if (still()) this.embeddersSeen = seen;
     },
     async findSimilar(doc) {
       const names = this.embedderNames;
@@ -456,31 +472,50 @@ function indexViews() {
       const s = this.search;
       s.embedder = s.embedder || names[0];
       this.tab = 'search';
+      const seq = ++s.seq; // a search still running must not replace the result
       s.loading = true; s.error = '';
       try {
         const id = doc[this.pk];
         const body = { id, embedder: s.embedder, limit: Number(s.limit) || 20, showRankingScore: true };
-        s.result = await this.call('POST', this.ipath + '/similar', body);
-        s.similarOf = this.docId(doc);
-      } catch (e) { s.error = errText(e); s.result = null; } finally { s.loading = false; }
+        const r = await this.call('POST', this.ipath + '/similar', body);
+        if (seq !== s.seq) return;
+        s.result = r;
+        s.similarOf = String(id);
+      } catch (e) {
+        if (seq === s.seq) { s.error = errText(e); s.result = null; }
+      } finally {
+        if (seq === s.seq) s.loading = false;
+      }
     },
     copySearchCurl() { this.copy(this.curlFor('POST', this.ipath + '/search', this.searchRequestText)); },
 
     // ---------- Settings ----------
-    async loadSettings() {
+    // settled lists the settings whose drafts are done with, as { name: value }
+    // (undefined: whatever the draft holds); other changed drafts are kept.
+    // Without it every draft is replaced.
+    async loadSettings(settled = null) {
       const st = this.sets;
       const uid = this.index;
       st.loading = true; st.error = '';
       try {
         const r = await this.call('GET', this.ipath + '/settings');
-        if (uid !== this.index) return;
+        if (st !== this.sets || uid !== this.index) return;
+        const kept = settled ? this.changedSettings.filter((k) => k in r && !this.isSettled(k, settled)) : [];
+        const old = st.drafts;
         st.orig = r;
         st.drafts = {};
-        for (const k of Object.keys(r)) st.drafts[k] = this.draftOf(k, r[k]);
+        for (const k of Object.keys(r)) st.drafts[k] = kept.includes(k) ? old[k] : this.draftOf(k, r[k]);
         if (!st.key || !(st.key in r)) st.key = this.settingKeys[0] || '';
-        st.whole = false;
+        if (!settled) st.whole = false;
       } catch (e) { st.error = errText(e); } finally { st.loading = false; }
     },
+    isSettled(k, settled) {
+      if (!(k in settled)) return false;
+      if (settled[k] === undefined) return true;
+      try { return sameJSON(this.settingValue(k), settled[k]); } catch (e) { return false; } // edited again
+    },
+    // settingsDone reloads the settings of uid after a task changed them.
+    settingsDone(uid, settled) { if (this.index === uid) this.loadSettings(settled); },
     get settingKeys() {
       const keys = Object.keys(this.sets.orig || {});
       return SETTING_ORDER.filter((k) => keys.includes(k)).concat(keys.filter((k) => !SETTING_ORDER.includes(k)));
@@ -528,6 +563,15 @@ function indexViews() {
     settingChanged(k) {
       try { return !sameJSON(this.settingValue(k), this.sets.orig[k]); } catch (e) { return true; }
     },
+    // The whole JSON was edited but not applied to the settings yet.
+    get wholeEdited() { return this.sets.whole && this.sets.wholeText !== this.sets.wholeStart; },
+    // unsavedSettings is the number of changes that leaving the page would lose.
+    get unsavedSettings() { return this.changedSettings.length || (this.wholeEdited ? 1 : 0); },
+    reloadSettings() { this.confirmLoss(this.unsavedSettings, () => this.loadSettings()); },
+    toggleWhole() {
+      if (!this.sets.whole) this.openWholeSettings();
+      else this.confirmLoss(this.wholeEdited ? 1 : 0, () => { this.sets.whole = false; });
+    },
     get changedSettings() { return this.settingKeys.filter((k) => this.sets.drafts[k] && this.settingChanged(k)); },
     settingOptions(k) {
       if (k === 'proximityPrecision') return ['byWord', 'byAttribute'];
@@ -544,14 +588,14 @@ function indexViews() {
       const uid = this.index;
       this.ask({
         title: this.t('set.resetTitle', { k }), body: this.t(k === 'embedders' ? 'set.resetEmbeddersBody' : 'set.resetBody'), danger: k === 'embedders', ok: this.t('set.reset'),
-        run: () => this.enqueue('DELETE', '/indexes/' + enc(uid) + '/settings/' + kebab(k), undefined, this.t('set.resetTask', { k, uid }), () => this.loadSettings()),
+        run: () => this.enqueue('DELETE', '/indexes/' + enc(uid) + '/settings/' + kebab(k), undefined, this.t('set.resetTask', { k, uid }), () => this.settingsDone(uid, { [k]: undefined })),
       });
     },
     askResetAllSettings() {
       const uid = this.index;
       this.ask({
         title: this.t('set.resetAllTitle', { uid }), body: this.t('set.resetAllBody'), typed: uid, ok: this.t('set.reset'),
-        run: () => this.enqueue('DELETE', '/indexes/' + enc(uid) + '/settings', undefined, this.t('set.resetAllTask', { uid }), () => this.loadSettings()),
+        run: () => this.enqueue('DELETE', '/indexes/' + enc(uid) + '/settings', undefined, this.t('set.resetAllTask', { uid }), () => this.settingsDone(uid, null)),
       });
     },
     // settingsPatch builds the PATCH body from the changed settings. Embedders
@@ -586,11 +630,11 @@ function indexViews() {
       if (!keys.length) return;
       this.openModal('settingsSave');
       this.modal.items = keys.map((k) => ({ k, before: prettyText(rawOf(this.sets.orig[k])), after: toJSONText(patch[k], 2) }));
-      this.modal.form = { patch };
+      this.modal.form = { patch, values: Object.fromEntries(keys.map((k) => [k, this.settingValue(k)])) };
     },
     async submitSettings(m) {
       const uid = this.index;
-      await this.enqueue('PATCH', '/indexes/' + enc(uid) + '/settings', m.form.patch, this.t('set.saveTask', { uid }), () => { if (this.index === uid) this.loadSettings(); });
+      await this.enqueue('PATCH', '/indexes/' + enc(uid) + '/settings', m.form.patch, this.t('set.saveTask', { uid }), () => this.settingsDone(uid, m.form.values));
       this.closeModal();
     },
     // The whole settings object as one JSON text (to copy, paste or edit at once).
@@ -598,7 +642,7 @@ function indexViews() {
       const st = this.sets;
       const o = {};
       for (const k of this.settingKeys) { try { o[k] = this.settingValue(k); } catch (e) { o[k] = st.orig[k]; } }
-      st.wholeText = toJSONText(o, 2); st.wholeError = ''; st.whole = true;
+      st.wholeText = st.wholeStart = toJSONText(o, 2); st.wholeError = ''; st.whole = true;
     },
     applyWholeSettings() {
       const st = this.sets;
@@ -614,11 +658,11 @@ function indexViews() {
 
     // ---------- Statistics ----------
     async loadIndexStats() {
-      const uid = this.index;
+      const still = this.stay();
       try {
         const r = await this.call('GET', this.ipath + '/stats');
-        if (uid === this.index) { this.istats = r; this.istatsError = ''; }
-      } catch (e) { if (uid === this.index) this.istatsError = errText(e); }
+        if (still()) { this.istats = r; this.istatsError = ''; }
+      } catch (e) { if (still()) this.istatsError = errText(e); }
     },
     get fieldRows() {
       const fd = this.istats?.fieldDistribution || {};

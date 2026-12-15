@@ -232,13 +232,13 @@ func (a *App) ConsoleCancel(name string) {
 
 // CopyText puts text on the clipboard.
 func (a *App) CopyText(text string) error {
-	return runtime.ClipboardSetText(a.ctx, text)
+	return clipboardSetText(a.ctx, text)
 }
 
 // SaveText saves text to a file the user picks. It returns the path, or ""
 // when the user cancelled.
 func (a *App) SaveText(defaultName, text string) (string, error) {
-	p, err := runtime.SaveFileDialog(a.ctx, runtime.SaveDialogOptions{
+	p, err := saveFileDialog(a.ctx, runtime.SaveDialogOptions{
 		Title: i18n.T("dlg.save"), DefaultFilename: defaultName,
 	})
 	if err != nil || p == "" {

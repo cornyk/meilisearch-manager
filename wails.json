@@ -11,7 +11,7 @@
   },
   "info": {
     "productName": "Meilisearch Manager",
-    "productVersion": "0.1.0",
+    "productVersion": "0.1.1",
     "comments": "Desktop manager for Meilisearch",
     "copyright": "Copyright (c) 2026 The Meilisearch Manager Authors. MIT License."
   }

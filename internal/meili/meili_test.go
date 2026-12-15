@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"testing"
 )
 
@@ -220,10 +221,16 @@ func TestSplitBOM(t *testing.T) {
 // A kept-alive connection that the server closed: reading requests (also
 // POST searches) are sent again, writes are not.
 func TestRetryReadOnlyOnStaleConnection(t *testing.T) {
-	var hits = map[string]int{}
+	var mu sync.Mutex
+	counts := map[string]int{}
+	hits := func(path string, add int) int {
+		mu.Lock()
+		defer mu.Unlock()
+		counts[path] += add
+		return counts[path]
+	}
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		hits[r.URL.Path]++
-		if hits[r.URL.Path] == 1 { // drop the connection without an answer
+		if hits(r.URL.Path, 1) == 1 { // drop the connection without an answer
 			conn, _, _ := w.(http.Hijacker).Hijack()
 			conn.Close()
 			return
@@ -233,10 +240,10 @@ func TestRetryReadOnlyOnStaleConnection(t *testing.T) {
 	defer srv.Close()
 	c, _ := New(srv.URL, "", nil, false)
 	ctx := context.Background()
-	if b, err := c.Call(ctx, "POST", "/indexes/a/search", []byte(`{"q":"x"}`)); err != nil || string(b) != `{"ok":true}` || hits["/indexes/a/search"] != 2 {
-		t.Fatalf("search retry: %s, %v, %d tries", b, err, hits["/indexes/a/search"])
+	if b, err := c.Call(ctx, "POST", "/indexes/a/search", []byte(`{"q":"x"}`)); err != nil || string(b) != `{"ok":true}` || hits("/indexes/a/search", 0) != 2 {
+		t.Fatalf("search retry: %s, %v, %d tries", b, err, hits("/indexes/a/search", 0))
 	}
-	if _, err := c.Call(ctx, "POST", "/indexes/a/documents", []byte(`[{"id":1}]`)); err == nil || hits["/indexes/a/documents"] != 1 {
-		t.Fatalf("writes must not be retried: %v, %d tries", err, hits["/indexes/a/documents"])
+	if _, err := c.Call(ctx, "POST", "/indexes/a/documents", []byte(`[{"id":1}]`)); err == nil || hits("/indexes/a/documents", 0) != 1 {
+		t.Fatalf("writes must not be retried: %v, %d tries", err, hits("/indexes/a/documents", 0))
 	}
 }
