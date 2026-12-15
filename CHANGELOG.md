@@ -21,6 +21,7 @@ All notable changes to this project are documented here. The format follows
   connection cannot be changed or deleted while an operation runs on it.
 
 ### Fixed
+- The icon of the open connection did not show whether it is connected (green) or failed (red).
 - Windows: the text in the opened language and auto refresh lists touched the left border.
 - Deleting the open connection left an empty page when others remained.
 - Disconnecting, reloading the config and quitting no longer wait (up to a minute) for a
